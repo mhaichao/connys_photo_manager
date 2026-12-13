@@ -1,0 +1,187 @@
+const $=id=>document.getElementById(id);
+const shapes={
+ library:'<rect x="3" y="5" width="18" height="15" rx="2"/><circle cx="8" cy="10" r="1.5"/><path d="m4 18 5-5 4 3 3-5 5 6"/>',
+ layers:'<path d="m12 3 9 5-9 5-9-5zM3 12l9 5 9-5M3 16l9 5 9-5"/>',
+ import:'<path d="M12 15V3m-4 4 4-4 4 4M4 14v5a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-5"/>',
+ download:'<path d="M12 3v12m-4-4 4 4 4-4M4 16v4h16v-4"/>',
+ star:'<path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-3-5.6 3 1.1-6.2L3 9.6l6.2-.9z"/>',
+ down:'<path d="m6 9 6 6 6-6"/>',plus:'<path d="M12 5v14M5 12h14"/>',
+ filter:'<path d="M3 6h8m4 0h6M3 12h2m4 0h12M3 18h11m4 0h3"/><circle cx="13" cy="6" r="2"/><circle cx="7" cy="12" r="2"/><circle cx="16" cy="18" r="2"/>',
+ focus:'<path d="M8 3H4v5m12-5h4v5M4 16v5h4m8 0h4v-5"/><circle cx="12" cy="12" r="3"/>',
+ grid:'<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
+ expand:'<path d="M14 3h7v7m-7 0 7-7M10 21H3v-7m7 0-7 7"/>',left:'<path d="m15 5-7 7 7 7"/>',right:'<path d="m9 5 7 7-7 7"/>',
+ info:'<circle cx="12" cy="12" r="9"/><path d="M12 11v6m0-10v.5"/>',camera:'<path d="M3 7h4l2-3h6l2 3h4v13H3z"/><circle cx="12" cy="13" r="4"/>',
+ film:'<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M7 5v14M17 5v14M2 10h5m-5 4h5m10-4h5m-5 4h5"/>',sort:'<path d="M4 6h16M4 12h11M4 18h6"/>'
+};
+function icons(){document.querySelectorAll('i[data-i]:empty').forEach(i=>i.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true">'+shapes[i.dataset.i]+'</svg>');}
+icons();
+let state={},active=Number(localStorage.active)||1,viewCol=active,collections=false,mode='loupe',pos=0,total=0,pageStart=0,items=new Map(),version=0,busyStar=false;
+const params={make:'',model:'',month:'',sort:'newest'};
+const $hero=$('hero'), dialog=$('dialog');
+let timer;
+function toast(s){$('toast').textContent=s;$('toast').style.display='block';clearTimeout(timer);timer=setTimeout(()=>$('toast').style.display='none',2700);}
+async function api(route,opts){const res=await fetch('/api/'+route,opts);const data=await res.json();if(!res.ok)throw Error(data.error);return data;}
+const post=(route,obj)=>api(route,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(obj)});
+function opts(el,rows,val){el.replaceChildren(...rows.map(([text,value])=>new Option(text,value)));el.value=val;}
+function monthLabel(str){return new Date(str+'-15T12:00:00').toLocaleDateString('en-US',{month:'long',year:'numeric'});}
+async function refresh(){
+ state=await api('state');
+ if(!state.collections.some(c=>c.id===active))active=state.collections[0].id;
+ if(!state.collections.some(c=>c.id===viewCol))viewCol=active;
+ opts($('active'),state.collections.map(c=>[c.name,c.id]),active);
+ opts($('viewCollection'),state.collections.map(c=>[c.name+' ('+c.count+')',c.id]),viewCol);
+ for(const [key,first,data] of [['make','All makers',state.makes],['model','All models',state.models],['month','All dates',state.months]])
+   opts($(key),[[first,''],...data.map(x=>[key==='month'?monthLabel(x):x,x])],params[key]);
+ $('status').textContent=state.lastError?'Import needs attention':state.processing?'Organizing media…':'Library online';
+ renderImportStatus();
+ $('status').title=state.lastError||state.folder;
+ $('export').href='/api/export?id='+viewCol;
+ $('export').hidden=!state.collections.find(c=>c.id===viewCol)?.count;
+}
+async function load(offset=0,focus){
+ const serial=++version;
+ const q=new URLSearchParams({...params,active,offset});
+ if(collections)q.set('collection',viewCol);
+ if(focus)q.set('focus',focus);
+ const data=await api('photos?'+q);
+ if(serial!==version)return false;
+ total=data.total;
+ pageStart=data.offset;
+ items=new Map(data.rows.map((p,i)=>[pageStart+i,p]));
+ if(focus)pos=data.focus;
+ pos=Math.max(0,Math.min(pos,total-1));
+ return true;
+}
+const safe=handler=>async(...args)=>{try{await handler(...args);}catch(e){toast(e.message);}};
+async function reset(focus){pos=0;if(await load(0,focus))render();}
+async function go(n){
+ n=Math.max(0,Math.min(n,total-1));pos=n;
+ if(!items.has(n)||(!items.has(Math.max(0,n-5))||!items.has(Math.min(total-1,n+5)))){
+   if(!await load(Math.max(0,n-20)))return;
+ }
+ render();
+}
+const ratio=s=>{if(!s)return 0;const [a,b=1]=String(s).split('/');return Number(a)/Number(b);};
+const imageUrl=(id,s)=>'/image/'+id+'/'+s;
+function card(p,index,grid){
+ const b=document.createElement('button');b.className=grid?'tile':'thumb'+(index===pos?' current':'');b.title=p.name;b.setAttribute('aria-label','View '+p.name);
+ const img=new Image();img.alt='';img.loading=grid?'lazy':'eager';img.src=imageUrl(p.id,'small');b.append(img);
+ if(grid){const label=document.createElement('strong');label.textContent=p.name;b.append(label);}
+ if(p.starred){const mark=document.createElement('span');mark.className='starTag';mark.textContent='★';b.append(mark);}
+ b.onclick=safe(async()=>{mode='loupe';await go(index);});
+ return b;
+}
+function setStar(p){
+ $('star').querySelector('span').textContent=p.starred?'Starred':'Star photo';
+ $('star').setAttribute('aria-pressed',!!p.starred);
+ $('star').title=(p.starred?'Remove from ':'Add to ')+state.collections.find(c=>c.id===active)?.name+' (S)';
+ $('star').querySelector('svg').style.fill=p.starred?'currentColor':'none';
+}
+function render(){
+ const empty=!total,grid=mode==='grid';
+ $('workspace').hidden=empty||grid;$('film').hidden=empty||grid;$('empty').hidden=!empty;
+ $('gridview').hidden=empty||!grid;$('pager').hidden=empty||!grid||total<=60;
+ $('collectionBar').hidden=!collections;$('heading').textContent=collections?'Collections':'Photo library';
+ $('libNav').classList.toggle('active',!collections);$('colNav').classList.toggle('active',collections);
+ $('loupe').classList.toggle('selected',!grid);$('grid').classList.toggle('selected',grid);
+ $('empty').querySelector('p').textContent=Object.values(params).slice(0,3).some(Boolean)?'Try another camera or date filter.':collections?'Browse the library and press S to add a photo to your active collection.':'Open Import media to add photos and process the inbox.';
+ if(empty)return;
+ if(grid){
+   $('gridview').replaceChildren(...Array.from(items,([i,p])=>card(p,i,true)));
+   $('pager').querySelector('span').textContent=(pageStart+1)+'–'+(pageStart+items.size)+' of '+total;
+   $('backPage').disabled=pageStart===0;$('nextPage').disabled=pageStart+items.size>=total;
+   return;
+ }
+ const p=items.get(pos);if(!p)return;
+ localStorage.lastPhoto=p.id;
+ const src=imageUrl(p.id,'large');
+ if($hero.getAttribute('src')!==src){$hero.src=src;$hero.alt=p.name;}
+ $('filename').textContent=p.name;$('counter').textContent=String(pos+1).padStart(3,'0')+' / '+String(total).padStart(3,'0');
+ $('prev').disabled=pos===0;$('next').disabled=pos===total-1;
+ $('cam').textContent=p.model||'Unknown model';$('maker').textContent=p.make||'Unknown maker';
+ const t=ratio(p.exposure),ap=ratio(p.aperture),fl=ratio(p.focal);
+ const specs=[ap?'ƒ/'+Number(ap.toFixed(1)):'',t?(t<1?'1/'+Math.round(1/t):Number(t.toFixed(1)))+'s':'',p.iso?'ISO '+p.iso:'',fl?Number(fl.toFixed(1))+'mm':''].filter(Boolean);
+ $('specs').replaceChildren(...specs.map(s=>{const e=document.createElement('span');e.textContent=s;return e;}));
+ const d=new Date(p.date),date=d.toLocaleDateString('en-US',{month:'short',day:'numeric',year:'numeric'});
+ const info=[['Captured',date],['Dimensions',p.w+' × '+p.h],['File size',(p.bytes/1048576).toFixed(1)+' MB'],['Format',p.name.split('.').pop().toUpperCase().replace(/^JPG$/,'JPEG')],['Folder',p.rel.split(/[\\/]/).slice(0,-1).join(' / ')]];
+ $('details').replaceChildren(...info.flatMap(([key,val])=>{const dt=document.createElement('dt'),dd=document.createElement('dd');dt.textContent=key;dd.textContent=val;return [dt,dd];}));
+ setStar(p);
+ $('total').textContent=total.toLocaleString()+' photos';
+ const start=Math.max(0,Math.min(total-11,pos-5));
+ $('strip').replaceChildren(...Array.from({length:Math.min(11,total)},(_,i)=>items.get(start+i)?card(items.get(start+i),start+i,false):null).filter(Boolean));
+ $('strip').querySelector('.current')?.scrollIntoView({block:'nearest',inline:'nearest',behavior:'instant',container:'nearest'});
+ for(const n of [pos+1,pos-1]){const x=items.get(n);if(x){const img=new Image();img.src=imageUrl(x.id,'large');}}
+}
+async function toggleStar(){
+ const p=items.get(pos);if(!p||busyStar||mode==='grid')return;
+ busyStar=true;
+ try{
+   const id=active,starred=!p.starred;
+   await post('star',{collection:id,id:p.id,starred});
+   if(id===active)p.starred=Number(starred);
+   await refresh();
+   if(collections&&viewCol===id&&!starred){if(!await load(Math.max(0,pos-20)))return;}
+   render();
+ }finally{busyStar=false;}
+}
+function show(html){$('modalBody').innerHTML=html;dialog.showModal();}
+$('newCol').onclick=()=>{show('<h2>New collection</h2><form id="newForm"><label for="name">Collection name</label><input id="name" maxlength="80" placeholder="e.g. Summer selects" required><p>New stars will go into this collection.</p><p id="error"></p><button class="primary">Create collection</button></form>');$('name').focus();
+ $('newForm').onsubmit=async e=>{e.preventDefault();try{const {id}=await post('collections',{name:$('name').value});active=viewCol=id;localStorage.active=id;dialog.close();await refresh();await reset(collections?null:localStorage.lastPhoto);toast('Collection created');}catch(err){$('error').textContent=err.message;}};};
+let uploading=false,starting=false;
+function renderImportStatus(){
+ const button=$('processInbox');
+ if(!button)return;
+ button.disabled=starting||uploading||state.processing;
+ $('choose').disabled=uploading;
+ $('importStatus').textContent=state.processing?'Processing inbox in the background…':state.lastError||(
+   state.lastScan?'Last inbox run finished at '+new Date(state.lastScan).toLocaleTimeString()+'.':'');
+}
+$('openImport').onclick=()=>{
+ show('<h2>Import media</h2><p>Add files here or copy them into the inbox folder. Select Process inbox when you’re ready to organize them.</p><label>Inbox folder</label><code id="inboxPath"></code><label>Organized originals</label><code id="folderPath"></code><p id="importStatus" role="status"></p><input type="file" id="upload" accept="image/*,video/*" multiple hidden><button id="choose">Add files to inbox</button> <button id="processInbox" class="primary">Process inbox</button>');
+ $('inboxPath').textContent=state.inbox;
+ $('folderPath').textContent=state.folder;
+ renderImportStatus();
+ $('processInbox').onclick=safe(async()=>{
+   starting=true;
+   renderImportStatus();
+   try{
+     await post('inbox/process');
+     state.processing=true;
+     $('status').textContent='Organizing media…';
+     dialog.close();
+     toast('Processing inbox in the background');
+   }finally{starting=false;renderImportStatus();}
+ });
+ $('choose').onclick=()=>$('upload').click();
+ $('upload').onchange=safe(async e=>{
+   const files=Array.from(e.target.files);
+   uploading=true;
+   renderImportStatus();
+   try{
+     for(const file of files)await api('upload?name='+encodeURIComponent(file.name),{method:'POST',body:file});
+     toast('Files added to the inbox');
+   }finally{uploading=false;e.target.value='';renderImportStatus();}
+ });
+};
+$('active').onchange=safe(async e=>{active=Number(e.target.value);localStorage.active=active;if(collections)viewCol=active;await refresh();await reset(collections?null:localStorage.lastPhoto);});
+for(const id of ['make','model','month','sort'])$(id).onchange=safe(async e=>{params[id]=e.target.value;await reset();});
+$('libNav').onclick=safe(async()=>{collections=false;await reset(localStorage.libraryFocus||localStorage.lastPhoto||'sample');});
+$('colNav').onclick=safe(async()=>{if(!collections)localStorage.libraryFocus=localStorage.lastPhoto||'';collections=true;viewCol=active;for(const k of ['make','model','month'])params[k]='';await refresh();await reset();});
+$('viewCollection').onchange=safe(async e=>{viewCol=Number(e.target.value);await refresh();await reset();});
+$('loupe').onclick=safe(async()=>{mode='loupe';await go(pos);});
+$('grid').onclick=safe(async()=>{mode='grid';if(await load(Math.floor(pos/60)*60))render();});
+for(const [key,step] of [['backPage',-60],['nextPage',60]])$(key).onclick=safe(async()=>{pos=Math.max(0,pageStart+step);if(await load(pos))render();});
+$('star').onclick=safe(toggleStar);
+$('prev').onclick=safe(()=>go(pos-1));$('next').onclick=safe(()=>go(pos+1));
+$('fit').onclick=()=>{const fit=$('canvas').classList.toggle('contain');$('fit').querySelector('span').textContent=fit?'Fill':'Fit';};
+async function full(){if(document.fullscreenElement)await document.exitFullscreen();else await $('canvas').requestFullscreen();}
+$('expand').onclick=safe(full);
+document.addEventListener('keydown',safe(async e=>{
+ if(dialog.open||['INPUT','SELECT','TEXTAREA'].includes(e.target.tagName)||e.ctrlKey||e.altKey||e.metaKey||mode==='grid'||!total)return;
+ const k=e.key.toLowerCase();
+ if(['arrowleft','arrowright','s','f'].includes(k))e.preventDefault();
+ if(k==='arrowleft')await go(pos-1);if(k==='arrowright')await go(pos+1);if(k==='s'&&!e.repeat)await toggleStar();if(k==='f'&&!e.repeat)await full();
+}));
+dialog.addEventListener('click',e=>{if(e.target===dialog)dialog.close();});
+await safe(async()=>{await refresh();await reset(localStorage.lastPhoto||'sample');})();
+setInterval(safe(async()=>{const old=state.count;await refresh();if(old!==state.count)await reset(items.get(pos)?.id);}),6500);

@@ -1,0 +1,17 @@
+# Local photo collections, catalogs, and library settings
+library/
+/test_photos/
+.photo-library
+.photo-library.*
+
+# Local Node environment and logs
+node_modules/
+.env
+.env.*
+!.env.example
+*.log
+
+# Operating system metadata
+.DS_Store
+Thumbs.db
+desktop.ini
