@@ -59,11 +59,12 @@ export function semanticSearch(db, preview) {
   db.exec(`CREATE TABLE IF NOT EXISTS photo_embeddings(
     seq INTEGER PRIMARY KEY, media_id INTEGER NOT NULL REFERENCES media(id) ON DELETE CASCADE,
     model TEXT NOT NULL, vector BLOB NOT NULL, UNIQUE(model,media_id))`);
-  const pending = db.prepare(`SELECT id,rel FROM media WHERE id>? AND video=0 AND source IS NULL
+  const pending = db.prepare(`SELECT id,rel FROM media WHERE id>? AND video=0 AND source IS NULL AND bin_state IS NULL
     AND NOT EXISTS(SELECT 1 FROM photo_embeddings WHERE model=? AND media_id=media.id)
     ORDER BY id LIMIT 1`);
-  const save = db.prepare('INSERT OR IGNORE INTO photo_embeddings(media_id,model,vector) VALUES(?,?,?)');
-  const summary = db.prepare('SELECT count(*) AS "indexed", coalesce(max(seq),0) snapshot FROM photo_embeddings WHERE model=?');
+  const save = db.prepare('INSERT OR IGNORE INTO photo_embeddings(media_id,model,vector) SELECT id,?,? FROM media WHERE id=?');
+  const summary = db.prepare(`SELECT count(*) FILTER(WHERE bin_state IS NULL) AS "indexed",
+    coalesce(max(seq),0) snapshot FROM photo_embeddings JOIN media ON media.id=media_id WHERE photo_embeddings.model=?`);
   let indexing = false, cursor = 0, error = '', skipped = 0, stopped = false;
   const configured = () => Boolean(process.env.SIGLIP_PYTHON || existsSync(python));
   async function index(startId) {
@@ -77,8 +78,14 @@ export function semanticSearch(db, preview) {
         cursor = row.id;
         let file;
         try { file = await preview(row, 960, 3); }
-        catch (e) { skipped++; console.error('Could not index', row.rel, e.message); continue; }
-        save.run(row.id, model, await embed({image: file}));
+        catch (e) {
+          if(e.code!=='PHOTO_UNAVAILABLE'){skipped++; console.error('Could not index', row.rel, e.message);}
+          continue;
+        }
+        try { save.run(model, await embed({image: file}), row.id); }
+        catch (e) {
+          if(db.prepare('SELECT id FROM media WHERE id=? AND bin_state IS NULL').get(row.id))throw e;
+        }
       }
     } catch (e) { error = e.message; stopped = true; }
     finally { indexing = false; }

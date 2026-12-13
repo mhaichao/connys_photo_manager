@@ -10,7 +10,7 @@ import {promisify} from 'node:util';
 import {pipeline} from 'node:stream/promises';
 import {randomUUID} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
-import {root,inbox,photos,cache,video,supported,walk} from './paths.mjs';
+import {root,inbox,photos,bin,cache,video,supported,walk} from './paths.mjs';
 import {semanticSearch} from './semantic-search.mjs';
 const exec=promisify(execFile);
 const publicDir=fileURLToPath(new URL('./public/',import.meta.url));
@@ -26,6 +26,12 @@ INSERT OR IGNORE INTO collections(id,name) VALUES(1,'My selects');`);
 const all=(sql,...args)=>db.prepare(sql).all(...args);
 const get=(sql,...args)=>db.prepare(sql).get(...args);
 const run=(sql,...args)=>db.prepare(sql).run(...args);
+if(!all('PRAGMA table_info(media)').some(column=>column.name==='bin_state')){
+  db.exec('ALTER TABLE media ADD COLUMN bin_state TEXT');
+}
+db.exec(`CREATE INDEX IF NOT EXISTS binned_media ON media(bin_state,id) WHERE bin_state IS NOT NULL;
+INSERT OR IGNORE INTO library_info SELECT 'last_media_id', coalesce(max(id),0) FROM media;`);
+const activePhoto='video=0 AND source IS NULL AND bin_state IS NULL';
 run("INSERT OR IGNORE INTO library_info VALUES('preview_namespace',?)",randomUUID());
 const namespace=get("SELECT value FROM library_info WHERE key='preview_namespace'").value;
 const localCache=process.env.LOCALAPPDATA || process.env.XDG_CACHE_HOME || path.join(os.homedir(),'.cache');
@@ -58,8 +64,9 @@ async function importFile(file,stat){
   let rel=path.join(dir,name.base);
   for(let n=2;get('SELECT id FROM media WHERE rel=?',rel)||await exists(path.join(photos,rel));n++)
     rel=path.join(dir,name.name+' ('+n+')'+name.ext);
-  const entry=run('INSERT INTO media(rel,source,date,make,model,w,h,aperture,exposure,iso,focal,bytes,video) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)',rel,file,date,make,model,Number(w),Number(h),aperture,exposure,iso,focal,stat.size,+isVideo);
-  await finishMove({id:Number(entry.lastInsertRowid),source:file,rel});
+  const {id}=get("UPDATE library_info SET value=CAST(value AS INTEGER)+1 WHERE key='last_media_id' RETURNING CAST(value AS INTEGER) id");
+  run('INSERT INTO media(id,rel,source,date,make,model,w,h,aperture,exposure,iso,focal,bytes,video) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)',id,rel,file,date,make,model,Number(w),Number(h),aperture,exposure,iso,focal,stat.size,+isVideo);
+  await finishMove({id,source:file,rel});
 }
 async function finishMove(row){
   const dest=path.join(photos,row.rel);
@@ -104,9 +111,19 @@ function next(){
     job.run().finally(()=>{workers--;next()});
   }
 }
+const previewSizes={small:320,medium:960,large:1920};
+const previewPath=(id,size)=>path.join(previewDir,id+'-'+size+'.jpg');
+const binPath=row=>path.join(bin,String(row.id),path.basename(row.rel));
+function previewSource(id){
+  const current=get("SELECT id,rel,bin_state FROM media WHERE id=? AND (bin_state IS NULL OR bin_state='binned')",id);
+  if(!current)throw Object.assign(Error('Photo unavailable'),{code:'PHOTO_UNAVAILABLE'});
+  return current.bin_state?binPath(current):path.join(photos,current.rel);
+}
 async function preview(row,size,priority){
-  const target=path.join(previewDir,row.id+'-'+size+'.jpg');
-  if(await exists(target)) return target;
+  const target=previewPath(row.id,size);
+  const cached=await exists(target);
+  previewSource(row.id);
+  if(cached) return target;
   const queued=pending.get(target);
   if(queued){
     queued.priority=Math.min(priority,queued.priority);
@@ -116,12 +133,12 @@ async function preview(row,size,priority){
   const job={priority,promise,async run(){
     const temp=target+'.'+randomUUID()+'.jpg';
     try{
-      await exec('magick',['-limit','thread','2','-define','jpeg:size='+size+'x'+size,path.join(photos,row.rel)+'[0]','-auto-orient','-thumbnail',size+'x'+size+'>','-colorspace','sRGB','-strip','-quality',size===320?'78':'87',temp]);
+      await exec('magick',['-limit','thread','2','-define','jpeg:size='+size+'x'+size,previewSource(row.id)+'[0]','-auto-orient','-thumbnail',size+'x'+size+'>','-colorspace','sRGB','-strip','-quality',size===320?'78':'87',temp]);
       await fs.rename(temp,target);
       resolve(target);
     }catch(e){
-      reject(e);
       await fs.rm(temp,{force:true}).catch(console.error);
+      reject(e);
     }finally{pending.delete(target);}
   }};
   pending.set(target,job);
@@ -136,11 +153,11 @@ async function warmPreviews(startId){
   warming=true;
   try{
     for(;;){
-      const rows=all('SELECT id,rel FROM media WHERE id>? AND video=0 AND source IS NULL ORDER BY id LIMIT 64',warmCursor);
+      const rows=all('SELECT id,rel FROM media WHERE id>? AND '+activePhoto+' ORDER BY id LIMIT 64',warmCursor);
       if(!rows.length)break;
       warmCursor=rows.at(-1).id;
       for(const row of rows){
-        try{await preview(row,960,3);}catch(e){console.error('Could not prepare preview for '+row.rel,e.message);}
+        try{await preview(row,960,3);}catch(e){if(e.code!=='PHOTO_UNAVAILABLE')console.error('Could not prepare preview for '+row.rel,e.message);}
       }
       await delay(20);
     }
@@ -150,7 +167,7 @@ async function warmPreviews(startId){
 const json=(res,obj,status=200)=>{res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(obj));};
 async function body(req){let s='';for await(const c of req){s+=c;if(s.length>4096)throw Error('Request too large');}return JSON.parse(s);}
 function criteria(q){
-  const parts=['video=0','source IS NULL'],args=[];
+  const parts=[activePhoto],args=[];
   for(const key of ['make','model'])if(q.get(key)){parts.push(key+'=?');args.push(q.get(key));}
   if(q.has('cameraMake') && q.has('cameraModel')){
     parts.push("coalesce(make,'')=? AND coalesce(model,'')=?");
@@ -162,14 +179,126 @@ function criteria(q){
   if(q.get('collection')){parts.push('id IN (SELECT media FROM stars WHERE collection=?)');args.push(q.get('collection'));}
   return [parts.join(' AND '),args];
 }
+let changingBin=false,buildingExports=0;
+const binCount=()=>get('SELECT COUNT(*) n FROM media WHERE bin_state IS NOT NULL').n;
+const setBinState=(id,state)=>run('UPDATE media SET bin_state=? WHERE id=?',state,id);
+async function filePresent(file){
+  try{await fs.lstat(file);return true;}
+  catch(error){if(error.code==='ENOENT')return false;throw error;}
+}
+async function cleanBinFolder(file){
+  await fs.rmdir(path.dirname(file)).catch(error=>{
+    if(error.code!=='ENOENT'&&error.code!=='ENOTEMPTY')console.error(error);
+  });
+}
+async function settlePreviews(id){
+  await Promise.allSettled(Object.values(previewSizes).map(size=>pending.get(previewPath(id,size))?.promise));
+}
+async function moveBinnedPhoto(row,state){
+  const restoring=state==='restoring';
+  const original=path.join(photos,row.rel),discard=binPath(row);
+  const [from,to]=restoring?[discard,original]:[original,discard];
+  const previous=restoring?'binned':null;
+  if(row.bin_state===previous){
+    if(await filePresent(to))throw Error('The destination already contains a file.');
+    if(!await filePresent(from))throw Error('The original file is missing.');
+    setBinState(row.id,state);
+  }
+  try{
+    await settlePreviews(row.id);
+    if(await filePresent(from)){
+      if(await filePresent(to))throw Error('The destination already contains a file.');
+      await fs.mkdir(path.dirname(to),{recursive:true});
+      await fs.rename(from,to);
+    }else if(!await filePresent(to)){
+      throw Error('The original file is missing.');
+    }
+    setBinState(row.id,restoring?null:'binned');
+  }catch(error){
+    const unmoved=await filePresent(from).then(async present=>present&&!await filePresent(to)).catch(()=>false);
+    if(unmoved)setBinState(row.id,previous);
+    throw error;
+  }
+  if(restoring){
+    await cleanBinFolder(discard);
+    void warmPreviews(row.id);
+    void search.index(row.id);
+  }
+}
+async function purgePhoto(row){
+  setBinState(row.id,'purging');
+  await settlePreviews(row.id);
+  for(const size of Object.values(previewSizes))await fs.rm(previewPath(row.id,size),{force:true});
+  const discard=binPath(row);
+  await fs.rm(discard,{force:true});
+  db.exec('BEGIN');
+  try{
+    run('DELETE FROM stars WHERE media=?',row.id);
+    run('DELETE FROM media WHERE id=?',row.id);
+    db.exec('COMMIT');
+  }catch(error){db.exec('ROLLBACK');throw error;}
+  await cleanBinFolder(discard);
+}
+async function recoverBinMoves(){
+  changingBin=true;
+  try{
+    for(const row of all("SELECT id,rel,bin_state FROM media WHERE bin_state IN ('moving','restoring')")){
+      try{await moveBinnedPhoto(row,row.bin_state);}
+      catch(error){console.error('Could not finish moving '+row.rel,error.message);}
+    }
+  }finally{changingBin=false;}
+}
 async function serve(req,res){
   const url=new URL(req.url,'http://localhost'),p=url.pathname,q=url.searchParams;
   if(req.method!=='GET' && req.headers.origin && new URL(req.headers.origin).host!==req.headers.host)return json(res,{error:'Invalid origin'},403);
   if(p==='/api/state'){
-    const rows=all('SELECT id,name,(SELECT COUNT(*) FROM stars WHERE collection=c.id) AS count FROM collections c ORDER BY id');
-    const count=get('SELECT COUNT(*) n FROM media WHERE video=0 AND source IS NULL').n;
-    const cameras=all("SELECT DISTINCT coalesce(make,'') AS make,coalesce(model,'') AS model FROM media WHERE video=0 AND source IS NULL AND (make<>'' OR model<>'') ORDER BY make,model");
-    return json(res,{collections:rows,count,search:search.status(),cameras,previewNamespace:namespace,videos:get('SELECT COUNT(*) n FROM media WHERE video=1 AND source IS NULL').n,months:all('SELECT DISTINCT substr(date,1,7) val FROM media WHERE video=0 AND source IS NULL ORDER BY val DESC').map(x=>x.val),makes:all("SELECT DISTINCT make FROM media WHERE video=0 AND make<>'' ORDER BY make").map(x=>x.make),models:all("SELECT DISTINCT model FROM media WHERE video=0 AND model<>'' ORDER BY model").map(x=>x.model),processing,lastError,lastScan,inbox,folder:photos});
+    const rows=all('SELECT id,name,(SELECT COUNT(*) FROM stars JOIN media ON media.id=stars.media WHERE collection=c.id AND '+activePhoto+') AS count FROM collections c ORDER BY id');
+    const count=get('SELECT COUNT(*) n FROM media WHERE '+activePhoto).n;
+    const cameras=all("SELECT DISTINCT coalesce(make,'') AS make,coalesce(model,'') AS model FROM media WHERE "+activePhoto+" AND (make<>'' OR model<>'') ORDER BY make,model");
+    return json(res,{collections:rows,count,binCount:binCount(),search:search.status(),cameras,previewNamespace:namespace,videos:get('SELECT COUNT(*) n FROM media WHERE video=1 AND source IS NULL').n,months:all('SELECT DISTINCT substr(date,1,7) val FROM media WHERE '+activePhoto+' ORDER BY val DESC').map(x=>x.val),makes:all("SELECT DISTINCT make FROM media WHERE "+activePhoto+" AND make<>'' ORDER BY make").map(x=>x.make),models:all("SELECT DISTINCT model FROM media WHERE "+activePhoto+" AND model<>'' ORDER BY model").map(x=>x.model),processing,lastError,lastScan,inbox,folder:photos});
+  }
+  if(p==='/api/bin' && req.method==='GET'){
+    const total=binCount();
+    const offset=Math.min(Math.max(0,Math.trunc(Number(q.get('offset')))||0),Math.floor(Math.max(0,total-1)/60)*60);
+    const rows=all('SELECT id,rel,bin_state FROM media WHERE bin_state IS NOT NULL ORDER BY id DESC LIMIT 60 OFFSET ?',offset);
+    return json(res,{total,offset,rows:rows.map(row=>({id:row.id,name:path.basename(row.rel),status:row.bin_state}))});
+  }
+  if(['/api/bin/move','/api/bin/restore','/api/bin/empty'].includes(p) && req.method==='POST'){
+    const {id,confirm}=await body(req);
+    if(changingBin)return json(res,{error:'Another Bin operation is in progress. Try again shortly.'},409);
+    changingBin=true;
+    try{
+      if(p==='/api/bin/empty'){
+        if(confirm!==true)return json(res,{error:'Confirm permanent deletion first.'},400);
+        let deleted=0,failed=0;
+        for(const row of all('SELECT id,rel,bin_state FROM media WHERE bin_state IS NOT NULL ORDER BY id')){
+          try{
+            if(row.bin_state==='restoring')throw Error('A restore is pending.');
+            if(row.bin_state==='moving')await moveBinnedPhoto(row,'moving');
+            await purgePhoto(row);
+            deleted++;
+          }catch(error){failed++;console.error('Could not delete '+row.rel,error.message);}
+        }
+        return json(res,{deleted,failed});
+      }
+      if(!Number.isSafeInteger(id)||id<1)return json(res,{error:'Invalid photo ID.'},400);
+      const row=get('SELECT id,rel,bin_state FROM media WHERE id=? AND video=0 AND source IS NULL',id);
+      if(!row)return json(res,{error:'Photo unavailable.'},404);
+      if(p==='/api/bin/move'){
+        if(row.bin_state==='binned')return json(res,{ok:true});
+        if(row.bin_state && row.bin_state!=='moving')return json(res,{error:'Another Bin operation is pending for this photo.'},409);
+        if(buildingExports)return json(res,{error:'Wait for the collection export to finish preparing.'},409);
+        await moveBinnedPhoto(row,'moving');
+      }else{
+        if(row.bin_state==='purging')return json(res,{error:'Permanent deletion is pending for this photo.'},409);
+        if(row.bin_state==='moving'){
+          await moveBinnedPhoto(row,'moving');
+          row.bin_state='binned';
+        }
+        if(row.bin_state)await moveBinnedPhoto(row,'restoring');
+      }
+      return json(res,{ok:true});
+    }finally{changingBin=false;}
   }
   if(p==='/api/search/retry' && req.method==='POST'){
     search.retry();
@@ -207,7 +336,7 @@ async function serve(req,res){
   }
   if(p==='/api/star' && req.method==='POST'){
     const {collection,id,starred}=await body(req);
-    if(!get('SELECT id FROM collections WHERE id=?',collection)||!get('SELECT id FROM media WHERE id=? AND video=0 AND source IS NULL',id))return json(res,{error:'Photo or collection unavailable'},404);
+    if(!get('SELECT id FROM collections WHERE id=?',collection)||!get('SELECT id FROM media WHERE id=? AND '+activePhoto,id))return json(res,{error:'Photo or collection unavailable'},404);
     if(starred)run('INSERT OR IGNORE INTO stars VALUES(?,?)',collection,id);
     else run('DELETE FROM stars WHERE collection=? AND media=?',collection,id);
     return json(res,{ok:true});
@@ -227,12 +356,16 @@ async function serve(req,res){
   }
   if(p==='/api/export'){
     const id=q.get('id'),collection=get('SELECT name FROM collections WHERE id=?',id);
-    const rows=all('SELECT rel FROM media JOIN stars ON media.id=stars.media WHERE collection=? ORDER BY rel',id);
+    if(changingBin)return json(res,{error:'Wait for the Bin operation to finish before exporting.'},409);
+    const rows=all('SELECT rel FROM media JOIN stars ON media.id=stars.media WHERE collection=? AND '+activePhoto+' ORDER BY rel',id);
     if(!collection||!rows.length)return json(res,{error:'The collection is empty.'},400);
     const base=path.join(cache,randomUUID()),zip=base+'.zip',list=base+'.txt';
     try{
-      await fs.writeFile(list,rows.map(r=>r.rel.replaceAll('\\','/')).join('\n')+'\n');
-      await exec('tar',['-a','-cf',zip,'-C',photos,'-T',list],{timeout:0});
+      buildingExports++;
+      try{
+        await fs.writeFile(list,rows.map(r=>r.rel.replaceAll('\\','/')).join('\n')+'\n');
+        await exec('tar',['-a','-cf',zip,'-C',photos,'-T',list],{timeout:0});
+      }finally{buildingExports--;}
       res.writeHead(200,{'Content-Type':'application/zip','Content-Length':(await fs.stat(zip)).size,'Content-Disposition':"attachment; filename*=UTF-8''"+encodeURIComponent(collection.name+'.zip')});
       await pipeline(createReadStream(zip),res);
     }finally{await Promise.all([zip,list].map(f=>fs.rm(f,{force:true})));}
@@ -240,9 +373,10 @@ async function serve(req,res){
   }
   const match=p.match(/^\/image\/(\d+)\/(small|medium|large)$/);
   if(match){
-    const row=get('SELECT id,rel FROM media WHERE id=? AND video=0 AND source IS NULL',match[1]);
+    const where=q.has('bin')?"video=0 AND source IS NULL AND bin_state='binned'":activePhoto;
+    const row=get('SELECT id,rel FROM media WHERE id=? AND '+where,match[1]);
     if(!row)return json(res,{error:'Photo unavailable'},404);
-    const size={small:320,medium:960,large:1920}[match[2]];
+    const size=previewSizes[match[2]];
     const priority=req.headers['x-preview-prefetch']?2:size===320?1:0;
     const file=await preview(row,size,priority);
     res.writeHead(200,{'Content-Type':'image/jpeg','Cache-Control':'private,max-age=31536000,immutable'});await pipeline(createReadStream(file),res);return;
@@ -276,7 +410,8 @@ server.once('error',async error=>{
   }
   process.exitCode=1;
 });
-server.listen(port,'127.0.0.1',()=>{
+server.listen(port,'127.0.0.1',async()=>{
+  await recoverBinMoves();
   void warmPreviews();
   void search.index();
   console.log('Conny’s Photo Manager is running. Open '+address);

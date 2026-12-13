@@ -65,3 +65,9 @@ Use **← / →** to move between photos, **S** to toggle the current photo in t
 Browsing previews are prepared in the background for existing photos at startup and for new photos during import. On Windows, previews are cached per library under `%LOCALAPPDATA%\ConnysPhotoManager\previews`. The cache can be deleted with the server stopped and will rebuild as you browse and during background processing.
 
 Use **+** beside the active collection to create a collection. Use the camera, year, and month filters to narrow the library. Open **Collections** to review a collection and use **Export originals** for a ZIP containing the original files at full resolution, grouped by year and month. ZIP creation temporarily uses disk space in the library cache.
+
+## Delete photos
+
+With a photo open in **Loupe** or full screen, press **Delete** (the forward-delete key) to move it to the Bin. On a Mac keyboard with only a backspace-style Delete key, use **Fn + Delete**. You can also choose **Move to Bin** in the photo details. The next photo takes its place so you can continue sorting.
+
+Open **Bin** to review discarded photos. **Restore** returns a photo to its original folder and collections. When you’re done, select **Empty Bin** and confirm to permanently delete all binned originals from the library.

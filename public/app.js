@@ -2,6 +2,7 @@ const $=id=>document.getElementById(id);
 const shapes={
  library:'<rect x="3" y="5" width="18" height="15" rx="2"/><circle cx="8" cy="10" r="1.5"/><path d="m4 18 5-5 4 3 3-5 5 6"/>',
  layers:'<path d="m12 3 9 5-9 5-9-5zM3 12l9 5 9-5M3 16l9 5 9-5"/>',
+ bin:'<path d="M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7"/>',
  import:'<path d="M12 15V3m-4 4 4-4 4 4M4 14v5a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-5"/>',
  download:'<path d="M12 3v12m-4-4 4 4 4-4M4 16v4h16v-4"/>',
  star:'<path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-3-5.6 3 1.1-6.2L3 9.6l6.2-.9z"/>',
@@ -19,6 +20,8 @@ let state={},active=Number(localStorage.active)||1,viewCol=active,collections=fa
 let snapshot=null;
 const params={query:'',camera:'',year:'',month:'',sort:'newest'};
 const dialog=$('dialog');
+const binDialog=$('binDialog');
+let movingToBin=false,binBusy=false,binOffset=0;
 let timer;
 function toast(s){$('toast').textContent=s;$('toast').style.display='block';clearTimeout(timer);timer=setTimeout(()=>$('toast').style.display='none',2700);}
 async function api(route,opts){const res=await fetch('/api/'+route,opts);const data=await res.json();if(!res.ok)throw Error(data.error);return data;}
@@ -27,8 +30,10 @@ function opts(el,rows,val){el.replaceChildren(...rows.map(([text,value])=>new Op
 function updateDateFilters(){
  const dates=state.months.filter(date=>/^\d{4}-(0[1-9]|1[0-2])$/.test(date));
  const years=[...new Set(dates.map(date=>date.slice(0,4)))];
- const months=[...new Set(dates.filter(date=>date.startsWith(params.year)).map(date=>date.slice(5)))].sort();
- if(!months.includes(params.month))params.month='';
+ if(params.year&&!years.includes(params.year))years.push(params.year);
+ const months=[...new Set(dates.filter(date=>date.startsWith(params.year)).map(date=>date.slice(5)))];
+ if(params.month&&!months.includes(params.month))months.push(params.month);
+ months.sort();
  opts($('year'),[['All years',''],...years.map(year=>[year,year])],params.year);
  opts($('month'),[['All months',''],...months.map(month=>[
    new Date(2000,Number(month)-1,1).toLocaleString('en-US',{month:'long'}),month
@@ -45,6 +50,8 @@ function renderSearchStatus(){
 }
 async function refresh(){
  state=await api('state');
+ $('binCount').hidden=!state.binCount;
+ $('binCount').textContent=state.binCount.toLocaleString();
  renderSearchStatus();
  if(!state.collections.some(c=>c.id===active))active=state.collections[0].id;
  if(!state.collections.some(c=>c.id===viewCol))viewCol=active;
@@ -54,6 +61,7 @@ async function refresh(){
    const label=model.toLowerCase().startsWith(make.toLowerCase()+' ')?model:[make,model].filter(Boolean).join(' ');
    return [label,JSON.stringify([make,model])];
  });
+ if(params.camera&&!cameras.some(([,value])=>value===params.camera))cameras.push([JSON.parse(params.camera).filter(Boolean).join(' '),params.camera]);
  opts($('camera'),[['All cameras',''],...cameras],params.camera);
  updateDateFilters();
  $('status').textContent=state.lastError?'Import needs attention':state.processing?'Organizing media…':'Library online';
@@ -61,6 +69,76 @@ async function refresh(){
  $('status').title=state.lastError||state.folder;
  $('export').href='/api/export?id='+viewCol;
  $('export').hidden=!state.collections.find(c=>c.id===viewCol)?.count;
+}
+async function reloadCurrent(focus){
+ const offset=mode==='grid'?pageStart:Math.max(0,pos-20);
+ if(await load(offset,mode==='loupe'?focus:undefined))render();
+}
+async function moveToBin(){
+ const photo=items.get(pos);
+ if(!photo||movingToBin||mode==='grid')return;
+ movingToBin=true;
+ $('moveToBin').disabled=true;
+ try{
+   await post('bin/move',{id:photo.id});
+   if(String(photo.id)===localStorage.lastPhoto)delete localStorage.lastPhoto;
+   if(String(photo.id)===localStorage.libraryFocus)delete localStorage.libraryFocus;
+   await refresh();
+   await reloadCurrent();
+   if(!total&&document.fullscreenElement)await document.exitFullscreen();
+   toast('Moved to Bin');
+ }finally{movingToBin=false;$('moveToBin').disabled=false;}
+}
+function confirmBinEmpty(confirming){
+ $('binActions').hidden=confirming;
+ $('binConfirm').hidden=!confirming;
+}
+async function loadBin(offset=0){
+ const {total,offset:start,rows}=await api('bin?offset='+offset);
+ binOffset=start;
+ $('binStatus').textContent=total?total.toLocaleString()+(total===1?' photo':' photos'):'The Bin is empty.';
+ $('binList').replaceChildren(...rows.map(photo=>{
+   const entry=document.createElement('li');
+   const name=document.createElement('span');
+   name.textContent=photo.name;
+   name.title=photo.name;
+   if(photo.status==='binned'){
+     const img=new Image();
+     img.src=imageUrl(photo.id,'small')+'&bin=1';
+     img.alt='';
+     img.loading='lazy';
+     entry.append(img);
+   }
+   const restore=document.createElement('button');
+   restore.className='action';
+   restore.textContent=photo.status==='purging'?'Deletion pending':'Restore';
+   restore.disabled=photo.status==='purging';
+   restore.setAttribute('aria-label',restore.textContent+' '+photo.name);
+   restore.onclick=()=>runBinAction(async()=>{
+     const focus=items.get(pos)?.id;
+     await post('bin/restore',{id:photo.id});
+     await refresh();
+     await reloadCurrent(focus);
+     await loadBin(binOffset);
+     $('binStatus').textContent=photo.name+' restored.';
+     ($('binList').querySelector('button:not(:disabled)')||binDialog.querySelector('.close')).focus();
+   });
+   entry.append(name,restore);
+   return entry;
+ }));
+ $('emptyBin').disabled=!total;
+ $('binPager').hidden=total<=60;
+ $('binBack').disabled=start===0;
+ $('binNext').disabled=start+rows.length>=total;
+ $('binPager').querySelector('span').textContent=(start+1)+'–'+(start+rows.length)+' of '+total;
+}
+async function runBinAction(action){
+ if(binBusy)return;
+ binBusy=true;
+ binDialog.setAttribute('aria-busy','true');
+ try{await action();}
+ catch(error){$('binStatus').textContent=error.message;}
+ finally{binBusy=false;binDialog.removeAttribute('aria-busy');}
 }
 async function load(offset=0,focus){
  const serial=++version;
@@ -254,7 +332,15 @@ $('searchForm').onsubmit=safe(async e=>{
 $('clearSearch').onclick=safe(async()=>{$('query').value=params.query='';await reset();});
 $('retrySearch').onclick=safe(async()=>{await post('search/retry');await refresh();});
 $('active').onchange=safe(async e=>{active=Number(e.target.value);localStorage.active=active;if(collections)viewCol=active;await refresh();await reset(collections?null:localStorage.lastPhoto);});
-for(const id of ['camera','year','month','sort'])$(id).onchange=safe(async e=>{params[id]=e.target.value;if(id==='year')updateDateFilters();await reset();});
+for(const id of ['camera','year','month','sort'])$(id).onchange=safe(async e=>{
+ params[id]=e.target.value;
+ if(id==='year'){
+   const available=state.months.some(date=>date.startsWith(params.year)&&date.slice(5)===params.month);
+   if(!available)params.month='';
+   updateDateFilters();
+ }
+ await reset();
+});
 $('libNav').onclick=safe(async()=>{collections=false;await reset(localStorage.libraryFocus||localStorage.lastPhoto||'sample');});
 $('colNav').onclick=safe(async()=>{if(!collections)localStorage.libraryFocus=localStorage.lastPhoto||'';collections=true;viewCol=active;for(const k of ['camera','year','month'])params[k]='';await refresh();await reset();});
 $('viewCollection').onchange=safe(async e=>{viewCol=Number(e.target.value);await refresh();await reset();});
@@ -262,14 +348,50 @@ $('loupe').onclick=safe(async()=>{mode='loupe';await go(pos);});
 $('grid').onclick=safe(async()=>{mode='grid';if(await load(Math.floor(pos/60)*60))render();});
 for(const [key,step] of [['backPage',-60],['nextPage',60]])$(key).onclick=safe(async()=>{pos=Math.max(0,pageStart+step);if(await load(pos))render();});
 $('star').onclick=safe(toggleStar);
+$('moveToBin').onclick=safe(moveToBin);
+$('binNav').onclick=()=>{
+ confirmBinEmpty(false);
+ $('binList').replaceChildren();
+ $('binPager').hidden=true;
+ $('emptyBin').disabled=true;
+ $('binStatus').textContent='Loading…';
+ binDialog.showModal();
+ void runBinAction(()=>loadBin());
+};
+binDialog.addEventListener('click',e=>{if(e.target===binDialog&&!binBusy)binDialog.close();});
+binDialog.addEventListener('cancel',e=>{if(binBusy)e.preventDefault();});
+binDialog.querySelector('form').addEventListener('submit',e=>{if(binBusy)e.preventDefault();});
+$('binBack').onclick=()=>runBinAction(()=>loadBin(binOffset-60));
+$('binNext').onclick=()=>runBinAction(()=>loadBin(binOffset+60));
+$('emptyBin').onclick=()=>{
+ if(binBusy)return;
+ confirmBinEmpty(true);
+ $('cancelEmpty').focus();
+};
+$('cancelEmpty').onclick=()=>{
+ if(binBusy)return;
+ confirmBinEmpty(false);
+ $('emptyBin').focus();
+};
+$('confirmEmpty').onclick=()=>runBinAction(async()=>{
+ $('binStatus').textContent='Emptying the Bin…';
+ const {deleted,failed}=await post('bin/empty',{confirm:true});
+ confirmBinEmpty(false);
+ await refresh();
+ await loadBin();
+ $('binStatus').textContent=deleted.toLocaleString()+(deleted===1?' photo':' photos')+' permanently deleted.'+
+   (failed?' '+failed.toLocaleString()+' could not be deleted. Try emptying the Bin again.':'');
+ binDialog.querySelector('.close').focus();
+});
 $('prev').onclick=safe(()=>go(pos-1));$('next').onclick=safe(()=>go(pos+1));
 $('fit').onclick=()=>{const fit=$('canvas').classList.toggle('contain');$('fit').querySelector('span').textContent=fit?'Fill':'Fit';};
 async function full(){if(document.fullscreenElement)await document.exitFullscreen();else await $('canvas').requestFullscreen();}
 $('expand').onclick=safe(full);
 document.addEventListener('keydown',safe(async e=>{
- if(dialog.open||$('aboutDialog').open||['INPUT','SELECT','TEXTAREA'].includes(e.target.tagName)||e.ctrlKey||e.altKey||e.metaKey||mode==='grid'||!total)return;
+ if(dialog.open||binDialog.open||$('aboutDialog').open||e.target.isContentEditable||['INPUT','SELECT','TEXTAREA'].includes(e.target.tagName)||e.ctrlKey||e.altKey||e.metaKey||mode==='grid'||!total)return;
  const k=e.key.toLowerCase();
- if(['arrowleft','arrowright','s','f'].includes(k))e.preventDefault();
+ if(['arrowleft','arrowright','s','f','delete'].includes(k))e.preventDefault();
+ if(k==='delete'&&!e.repeat&&!e.shiftKey)await moveToBin();
  if(k==='arrowleft')await go(pos-1);if(k==='arrowright')await go(pos+1);if(k==='s'&&!e.repeat)await toggleStar();if(k==='f'&&!e.repeat)await full();
 }));
 const aboutDialog=$('aboutDialog');
@@ -278,8 +400,8 @@ aboutDialog.addEventListener('click',e=>{if(e.target===aboutDialog)aboutDialog.c
 dialog.addEventListener('click',e=>{if(e.target===dialog)dialog.close();});
 await safe(async()=>{await refresh();await reset(localStorage.lastPhoto||'sample');})();
 setInterval(safe(async()=>{
- const old=state.count;
+ const old=state.count,oldBinCount=state.binCount;
  await refresh();
  const firstMatches=params.query&&!total&&snapshot!==null&&state.search.snapshot>snapshot;
- if((!params.query&&old!==state.count)||firstMatches)await reset(items.get(pos)?.id);
+ if(!movingToBin&&!binBusy&&((!params.query&&old!==state.count)||oldBinCount!==state.binCount||firstMatches))await reset(items.get(pos)?.id);
 }),6500);

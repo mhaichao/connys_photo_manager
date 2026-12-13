@@ -6,6 +6,7 @@ import {libraryLocation} from './library-location.mjs';
 export const root = await libraryLocation();
 export const inbox = path.join(root, 'Inbox');
 export const photos = path.join(root, 'Photos');
+export const bin = path.join(root, 'Bin');
 export const cache = path.join(root, '.cache');
 export const video = /\.(mp4|mov|m4v|avi|mkv|webm|mts|m2ts|3gp)$/i;
 export const supported = /\.(jpe?g|png|webp|tiff?|heic|heif|avif)$/i;
