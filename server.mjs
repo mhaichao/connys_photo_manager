@@ -1,7 +1,7 @@
 import {setTimeout as delay} from 'node:timers/promises';
 import http from 'node:http';
 import fs from 'node:fs/promises';
-import {createReadStream,createWriteStream} from 'node:fs';
+import {constants,createReadStream,createWriteStream} from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
 import {fileURLToPath} from 'node:url';
@@ -357,18 +357,40 @@ async function serve(req,res){
   if(p==='/api/export'){
     const id=q.get('id'),collection=get('SELECT name FROM collections WHERE id=?',id);
     if(changingBin)return json(res,{error:'Wait for the Bin operation to finish before exporting.'},409);
-    const rows=all('SELECT rel FROM media JOIN stars ON media.id=stars.media WHERE collection=? AND '+activePhoto+' ORDER BY rel',id);
-    if(!collection||!rows.length)return json(res,{error:'The collection is empty.'},400);
-    const base=path.join(cache,randomUUID()),zip=base+'.zip',list=base+'.txt';
+    const originals=all('SELECT rel FROM media JOIN stars ON media.id=stars.media WHERE collection=? AND '+activePhoto+' ORDER BY rel',id)
+      .map(row=>row.rel.replaceAll('\\','/'));
+    if(!collection||!originals.length)return json(res,{error:'The collection is empty.'},400);
+    let exportDir,zip;
     try{
       buildingExports++;
       try{
-        await fs.writeFile(list,rows.map(r=>r.rel.replaceAll('\\','/')).join('\n')+'\n');
-        await exec('tar',['-a','-cf',zip,'-C',photos,'-T',list],{timeout:0});
+        exportDir=await fs.mkdtemp(path.join(cache,'export-'));
+        zip=path.join(exportDir,'originals.zip');
+        const staging=path.join(exportDir,'originals');
+        await fs.mkdir(staging);
+        const nameKey=name=>name.normalize('NFC').toLowerCase();
+        const reserved=new Set(originals.map(rel=>nameKey(path.basename(rel))));
+        const used=new Set();
+        for(const rel of originals){
+          const original=path.parse(rel);
+          let name=original.base;
+          if(used.has(nameKey(name))){
+            let suffix=2;
+            do{
+              name=original.name+' ('+suffix+')'+original.ext;
+              suffix++;
+            }while(reserved.has(nameKey(name))||used.has(nameKey(name)));
+          }
+          used.add(nameKey(name));
+          const source=path.join(photos,rel),target=path.join(staging,name);
+          try{await fs.link(source,target);}
+          catch{await fs.copyFile(source,target,constants.COPYFILE_EXCL);}
+        }
+        await exec('tar',['-a','-cf',zip,'.'],{cwd:staging,timeout:0});
       }finally{buildingExports--;}
       res.writeHead(200,{'Content-Type':'application/zip','Content-Length':(await fs.stat(zip)).size,'Content-Disposition':"attachment; filename*=UTF-8''"+encodeURIComponent(collection.name+'.zip')});
       await pipeline(createReadStream(zip),res);
-    }finally{await Promise.all([zip,list].map(f=>fs.rm(f,{force:true})));}
+    }finally{if(exportDir)await fs.rm(exportDir,{recursive:true,force:true});}
     return;
   }
   const match=p.match(/^\/image\/(\d+)\/(small|medium|large)$/);

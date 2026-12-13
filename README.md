@@ -64,7 +64,7 @@ Use **← / →** to move between photos, **S** to toggle the current photo in t
 
 Browsing previews are prepared in the background for existing photos at startup and for new photos during import. On Windows, previews are cached per library under `%LOCALAPPDATA%\ConnysPhotoManager\previews`. The cache can be deleted with the server stopped and will rebuild as you browse and during background processing.
 
-Use **+** beside the active collection to create a collection. Use the camera, year, and month filters to narrow the library. Open **Collections** to review a collection and use **Export originals** for a ZIP containing the original files at full resolution, grouped by year and month. ZIP creation temporarily uses disk space in the library cache.
+Use **+** beside the active collection to create a collection. Use the camera, year, and month filters to narrow the library. Open **Collections** to review a collection and use **Export originals** to download the full-resolution originals in a single ZIP with no subfolders. Photos with duplicate filenames receive a numeric suffix. ZIP creation temporarily uses disk space in the library cache.
 
 ## Delete photos
 
