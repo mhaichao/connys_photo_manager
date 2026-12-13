@@ -18,6 +18,7 @@ function icons(){document.querySelectorAll('i[data-i]:empty').forEach(i=>i.inner
 icons();
 let state={},active=Number(localStorage.active)||1,viewCol=active,collections=false,mode='loupe',pos=0,total=0,pageStart=0,items=new Map(),version=0,busyStar=false;
 let snapshot=null;
+let collectionPreview;
 const params={query:'',camera:'',year:'',month:'',sort:localStorage.photoOrder==='oldest'?'oldest':'newest'};
 $('sort').value=params.sort;
 const dialog=$('dialog');
@@ -58,6 +59,7 @@ async function refresh(){
  if(!state.collections.some(c=>c.id===viewCol))viewCol=active;
  opts($('active'),state.collections.map(c=>[c.name,c.id]),active);
  opts($('viewCollection'),state.collections.map(c=>[c.name+' ('+c.count+')',c.id]),viewCol);
+ renderCollectionPreview();
  const cameras=state.cameras.map(({make,model})=>{
    const label=model.toLowerCase().startsWith(make.toLowerCase()+' ')?model:[make,model].filter(Boolean).join(' ');
    return [label,JSON.stringify([make,model])];
@@ -175,6 +177,71 @@ async function go(n){
 }
 const ratio=s=>{if(!s)return 0;const [a,b=1]=String(s).split('/');return Number(a)/Number(b);};
 const imageUrl=(id,s)=>'/image/'+id+'/'+s+'?library='+state.previewNamespace;
+function renderCollectionPreview(){
+ const panel=$('collectionPreview');
+ panel.hidden=collections||!state.collections;
+ if(panel.hidden){
+   collectionPreview=null;
+   return;
+ }
+ const {id,name,count}=state.collections.find(c=>c.id===active);
+ const key=JSON.stringify([state.previewNamespace,id,name,count]);
+ if(collectionPreview?.key===key)return;
+ const preview=collectionPreview={key,id,offset:0,loading:false};
+ $('collectionPreviewTitle').textContent=name;
+ renderCollectionCount(count);
+ const thumbnails=$('collectionThumbnails');
+ thumbnails.replaceChildren();
+ thumbnails.hidden=true;
+ $('moreCollectionPhotos').hidden=true;
+ const status=$('collectionPreviewStatus');
+ status.textContent=count?'Loading photos…':'No photos in this collection yet.';
+ status.hidden=false;
+ if(count)void loadCollectionPreview();
+}
+function renderCollectionCount(count){
+ const label=count.toLocaleString()+(count===1?' photo':' photos');
+ if($('collectionPhotoCount').textContent!==label)$('collectionPhotoCount').textContent=label;
+}
+async function loadCollectionPreview(){
+ const preview=collectionPreview;
+ if(!preview||preview.loading)return;
+ preview.loading=true;
+ const thumbnails=$('collectionThumbnails');
+ const more=$('moreCollectionPhotos');
+ const status=$('collectionPreviewStatus');
+ const isCurrent=()=>preview===collectionPreview&&preview.id===active&&!collections;
+ try{
+   const query=new URLSearchParams({collection:preview.id,active:preview.id,offset:preview.offset});
+   const {rows,total}=await api('photos?'+query);
+   if(!isCurrent())return;
+   thumbnails.append(...rows.map(photo=>{
+     const item=document.createElement('li');
+     const img=new Image();
+     img.alt=photo.name;
+     img.title=photo.name;
+     img.loading='lazy';
+     img.src=imageUrl(photo.id,'small');
+     item.append(img);
+     return item;
+   }));
+   preview.offset+=rows.length;
+   renderCollectionCount(total);
+   thumbnails.hidden=!preview.offset;
+   if(!total)status.textContent='No photos in this collection yet.';
+   status.hidden=Boolean(total);
+   more.textContent='Show more photos';
+   if(document.activeElement===more&&preview.offset>=total)thumbnails.focus();
+   more.hidden=!rows.length||preview.offset>=total;
+ }catch{
+   if(!isCurrent())return;
+   status.textContent='Could not load collection photos.';
+   status.hidden=false;
+   more.textContent='Retry';
+   more.hidden=false;
+ }finally{preview.loading=false;}
+}
+$('moreCollectionPhotos').onclick=loadCollectionPreview;
 let selection;
 function clearPreview(){
  if(!selection)return;
@@ -243,6 +310,7 @@ function setStar(p){
 }
 function render(){
  const empty=!total,grid=mode==='grid';
+ renderCollectionPreview();
  $('workspace').hidden=empty||grid;$('film').hidden=empty||grid;$('empty').hidden=!empty;
  $('gridview').hidden=empty||!grid;$('pager').hidden=empty||!grid||total<=60;
  $('collectionBar').hidden=!collections;$('heading').textContent=collections?'Collections':'Photo library';
@@ -340,7 +408,7 @@ $('searchForm').onsubmit=safe(async e=>{
 });
 $('clearSearch').onclick=safe(async()=>{$('query').value=params.query='';await reset();});
 $('retrySearch').onclick=safe(async()=>{await post('search/retry');await refresh();});
-$('active').onchange=safe(async e=>{active=Number(e.target.value);localStorage.active=active;if(collections)viewCol=active;await refresh();await reset(collections?null:localStorage.lastPhoto);});
+$('active').onchange=safe(async e=>{active=Number(e.target.value);localStorage.active=active;if(collections)viewCol=active;renderCollectionPreview();await refresh();await reset(collections?null:localStorage.lastPhoto);});
 $('sort').onchange=safe(async e=>{
  params.sort=e.target.value;
  localStorage.photoOrder=params.sort;
@@ -355,8 +423,8 @@ for(const id of ['camera','year','month'])$(id).onchange=safe(async e=>{
  }
  await reset();
 });
-$('libNav').onclick=safe(async()=>{collections=false;await reset(localStorage.libraryFocus||localStorage.lastPhoto||'sample');});
-$('colNav').onclick=safe(async()=>{if(!collections)localStorage.libraryFocus=localStorage.lastPhoto||'';collections=true;viewCol=active;for(const k of ['camera','year','month'])params[k]='';await refresh();await reset();});
+$('libNav').onclick=safe(async()=>{collections=false;renderCollectionPreview();await reset(localStorage.libraryFocus||localStorage.lastPhoto||'sample');});
+$('colNav').onclick=safe(async()=>{if(!collections)localStorage.libraryFocus=localStorage.lastPhoto||'';collections=true;renderCollectionPreview();viewCol=active;for(const k of ['camera','year','month'])params[k]='';await refresh();await reset();});
 $('viewCollection').onchange=safe(async e=>{viewCol=Number(e.target.value);await refresh();await reset();});
 $('loupe').onclick=safe(async()=>{mode='loupe';await go(pos);});
 $('grid').onclick=safe(async()=>{mode='grid';if(await load(Math.floor(pos/60)*60))render();});
