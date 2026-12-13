@@ -1,16 +1,41 @@
 # Conny’s Photo Manager
 
-A local, single-user photo browser for Windows. The library folder can be on a local disk or a network share. The app keeps browsing previews on the computer running the server.
+A local, single-user photo browser for macOS and Windows. The library folder can be on a local disk or a network share. The app keeps browsing previews on the computer running the server.
 
 ## Run
 
-Requires Node.js 24 or later, ImageMagick 7 (`magick`), FFmpeg (`ffprobe`), and Windows `tar.exe` on PATH. There are no npm dependencies to install.
+Requires Node.js 24 or later, ImageMagick 7 (`magick`), FFmpeg (`ffprobe`), and `tar` with ZIP support on PATH. There are no npm dependencies to install.
 
 ```powershell
 npm start
 ```
 
 Open http://127.0.0.1:5173. To try the optional test importer, place your own media in a `test_photos` folder at the project root and run `npm run import:test` before starting the server. The test importer stages hard links when available and falls back to copies. It preserves the supplied test files. A hard-linked original shares its contents with the test file.
+
+## Search photos by description
+
+On Apple Silicon, use native arm64 Python 3.11. From the project directory, set up search once and start the server.
+
+```sh
+python3.11 -m venv .venv
+.venv/bin/python -m pip install -r requirements-search.txt
+npm start
+```
+
+On Windows with an NVIDIA GPU and a CUDA 12.8-capable driver, install 64-bit Python 3.11 and run the following in PowerShell. [PyTorch CUDA wheels](https://pytorch.org/get-started/previous-versions/)
+
+```powershell
+py -3.11 -m venv .venv
+.\.venv\Scripts\python.exe -m pip install torch==2.11.0 --index-url https://download.pytorch.org/whl/cu128
+.\.venv\Scripts\python.exe -m pip install -r requirements-search.txt
+npm start
+```
+
+For CPU-only search, skip the NVIDIA-specific install command. To use an existing Python environment, set `SIGLIP_PYTHON` to its interpreter path before starting the server.
+
+The first indexing pass downloads about 7.5 GB into the Hugging Face model cache. The worker uses half precision on NVIDIA GPUs through CUDA or on Apple Silicon through MPS, and processes one preview at a time. It uses the CPU when neither GPU backend is available. It logs the selected device at startup and releases the model after five idle minutes. Photos and search descriptions stay on your computer. [Google’s SigLIP 2 Giant 384 model](https://huggingface.co/google/siglip2-giant-opt-patch16-384)
+
+Existing and newly imported photos are indexed in the background. Progress appears beside the search field, and completed embeddings persist in the library catalog across restarts. Enter a description such as **a dog running at the beach** to see up to 100 photos ranked by similarity within your current filters or collection. You can search during indexing and submit the description again to include newly indexed photos. Select **Clear** to resume chronological browsing.
 
 ## Choose the library folder
 

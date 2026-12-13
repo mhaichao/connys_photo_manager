@@ -11,6 +11,7 @@ import {pipeline} from 'node:stream/promises';
 import {randomUUID} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {root,inbox,photos,cache,video,supported,walk} from './paths.mjs';
+import {semanticSearch} from './semantic-search.mjs';
 const exec=promisify(execFile);
 const publicDir=fileURLToPath(new URL('./public/',import.meta.url));
 await Promise.all([inbox,photos,cache].map(dir=>fs.mkdir(dir,{recursive:true})));
@@ -30,6 +31,7 @@ const namespace=get("SELECT value FROM library_info WHERE key='preview_namespace
 const localCache=process.env.LOCALAPPDATA || process.env.XDG_CACHE_HOME || path.join(os.homedir(),'.cache');
 const previewDir=path.join(localCache,'ConnysPhotoManager','previews',namespace);
 await fs.mkdir(previewDir,{recursive:true});
+const search=semanticSearch(db,preview);
 const exists=file=>fs.stat(file).catch(()=>null);
 let processing=false,lastError='',lastScan='';
 function fallbackDate(file,stat){
@@ -64,6 +66,7 @@ async function finishMove(row){
   if(!await exists(dest)) await fs.rename(row.source,dest);
   run('UPDATE media SET source=NULL WHERE id=?',row.id);
   warmPreviews(row.id);
+  void search.index(row.id);
 }
 async function scan(){
   if(processing) return;
@@ -166,10 +169,26 @@ async function serve(req,res){
     const rows=all('SELECT id,name,(SELECT COUNT(*) FROM stars WHERE collection=c.id) AS count FROM collections c ORDER BY id');
     const count=get('SELECT COUNT(*) n FROM media WHERE video=0 AND source IS NULL').n;
     const cameras=all("SELECT DISTINCT coalesce(make,'') AS make,coalesce(model,'') AS model FROM media WHERE video=0 AND source IS NULL AND (make<>'' OR model<>'') ORDER BY make,model");
-    return json(res,{collections:rows,count,cameras,previewNamespace:namespace,videos:get('SELECT COUNT(*) n FROM media WHERE video=1 AND source IS NULL').n,months:all('SELECT DISTINCT substr(date,1,7) val FROM media WHERE video=0 AND source IS NULL ORDER BY val DESC').map(x=>x.val),makes:all("SELECT DISTINCT make FROM media WHERE video=0 AND make<>'' ORDER BY make").map(x=>x.make),models:all("SELECT DISTINCT model FROM media WHERE video=0 AND model<>'' ORDER BY model").map(x=>x.model),processing,lastError,lastScan,inbox,folder:photos});
+    return json(res,{collections:rows,count,search:search.status(),cameras,previewNamespace:namespace,videos:get('SELECT COUNT(*) n FROM media WHERE video=1 AND source IS NULL').n,months:all('SELECT DISTINCT substr(date,1,7) val FROM media WHERE video=0 AND source IS NULL ORDER BY val DESC').map(x=>x.val),makes:all("SELECT DISTINCT make FROM media WHERE video=0 AND make<>'' ORDER BY make").map(x=>x.make),models:all("SELECT DISTINCT model FROM media WHERE video=0 AND model<>'' ORDER BY model").map(x=>x.model),processing,lastError,lastScan,inbox,folder:photos});
+  }
+  if(p==='/api/search/retry' && req.method==='POST'){
+    search.retry();
+    return json(res,search.status(),202);
   }
   if(p==='/api/photos'){
-    const [where,args]=criteria(q), total=get('SELECT COUNT(*) n FROM media WHERE '+where,...args).n;
+    const [where,args]=criteria(q);
+    const query=(q.get('query')||'').trim();
+    if(query){
+      if(query.length>300)return json(res,{error:'Use 300 characters or fewer.'},400);
+      if(!search.status().configured)return json(res,{error:'Install the local search dependencies first.'},503);
+      const {ids,snapshot}=await search.rank(query,where,args,q.get('snapshot'));
+      const focus=Math.max(0,ids.indexOf(Number(q.get('focus'))));
+      const offset=q.has('focus')?Math.max(0,focus-10):Math.min(Math.max(0,ids.length-1),Math.max(0,Math.trunc(Number(q.get('offset')))||0));
+      const rows=all(`SELECT m.*,EXISTS(SELECT 1 FROM stars WHERE media=m.id AND collection=?) starred
+        FROM json_each(?) page JOIN media m ON m.id=page.value ORDER BY page.key`,q.get('active')||1,JSON.stringify(ids.slice(offset,offset+60)));
+      return json(res,{total:ids.length,snapshot,offset,focus,rows:rows.map(x=>({...x,name:path.basename(x.rel)}))});
+    }
+    const total=get('SELECT COUNT(*) n FROM media WHERE '+where,...args).n;
     const asc=q.get('sort')==='oldest',direction=asc?'ASC':'DESC';
     let offset=Math.max(0,Number(q.get('offset'))||0);
     let focus=0;
@@ -259,5 +278,6 @@ server.once('error',async error=>{
 });
 server.listen(port,'127.0.0.1',()=>{
   void warmPreviews();
+  void search.index();
   console.log('Conny’s Photo Manager is running. Open '+address);
 });

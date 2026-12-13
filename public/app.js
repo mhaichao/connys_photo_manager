@@ -16,7 +16,8 @@ const shapes={
 function icons(){document.querySelectorAll('i[data-i]:empty').forEach(i=>i.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true">'+shapes[i.dataset.i]+'</svg>');}
 icons();
 let state={},active=Number(localStorage.active)||1,viewCol=active,collections=false,mode='loupe',pos=0,total=0,pageStart=0,items=new Map(),version=0,busyStar=false;
-const params={camera:'',year:'',month:'',sort:'newest'};
+let snapshot=null;
+const params={query:'',camera:'',year:'',month:'',sort:'newest'};
 const dialog=$('dialog');
 let timer;
 function toast(s){$('toast').textContent=s;$('toast').style.display='block';clearTimeout(timer);timer=setTimeout(()=>$('toast').style.display='none',2700);}
@@ -33,8 +34,18 @@ function updateDateFilters(){
    new Date(2000,Number(month)-1,1).toLocaleString('en-US',{month:'long'}),month
  ])],params.month);
 }
+function renderSearchStatus(){
+ const search=state.search;
+ const matches=params.query && total ? total+' closest '+(total===1?'photo':'photos')+' · ' : '';
+ $('searchStatus').textContent=!search.configured?'Set up semantic search using the README.':
+   search.error?'Indexing paused. '+search.error:
+   matches+(search.indexing?'Indexing… ':'')+search.indexed+' of '+state.count+' searchable'+(search.skipped?' · '+search.skipped+' skipped':'');
+ $('retrySearch').hidden=!search.configured||search.indexing||!(search.error||search.skipped);
+ $('query').disabled=$('searchForm').querySelector('[type=submit]').disabled=!search.configured;
+}
 async function refresh(){
  state=await api('state');
+ renderSearchStatus();
  if(!state.collections.some(c=>c.id===active))active=state.collections[0].id;
  if(!state.collections.some(c=>c.id===viewCol))viewCol=active;
  opts($('active'),state.collections.map(c=>[c.name,c.id]),active);
@@ -60,10 +71,13 @@ async function load(offset=0,focus){
    q.set('cameraMake',make);
    q.set('cameraModel',model);
  }
+ if(params.query && snapshot!==null)q.set('snapshot',snapshot);
  if(collections)q.set('collection',viewCol);
  if(focus)q.set('focus',focus);
- const data=await api('photos?'+q);
+ let data;
+ try{data=await api('photos?'+q);}catch(error){if(serial!==version)return false;throw error;}
  if(serial!==version)return false;
+ snapshot=data.snapshot??null;
  total=data.total;
  pageStart=data.offset;
  items=new Map(data.rows.map((p,i)=>[pageStart+i,p]));
@@ -72,7 +86,7 @@ async function load(offset=0,focus){
  return true;
 }
 const safe=handler=>async(...args)=>{try{await handler(...args);}catch(e){toast(e.message);}};
-async function reset(focus){pos=0;if(await load(0,focus))render();}
+async function reset(focus){snapshot=null;pos=0;if(await load(0,focus))render();}
 async function go(n){
  n=Math.max(0,Math.min(n,total-1));pos=n;
  if(!items.has(n)||(!items.has(Math.max(0,n-5))||!items.has(Math.min(total-1,n+5)))){
@@ -147,7 +161,11 @@ function render(){
  $('collectionBar').hidden=!collections;$('heading').textContent=collections?'Collections':'Photo library';
  $('libNav').classList.toggle('active',!collections);$('colNav').classList.toggle('active',collections);
  $('loupe').classList.toggle('selected',!grid);$('grid').classList.toggle('selected',grid);
- $('empty').querySelector('p').textContent=(params.camera||params.year||params.month)?'Try another camera or date filter.':collections?'Browse the library and press S to add a photo to your active collection.':'Open Import media to add photos and process the inbox.';
+ $('sort').closest('.sort').hidden=Boolean(params.query);
+ $('clearSearch').hidden=!params.query;
+ renderSearchStatus();
+ $('empty').querySelector('h2').textContent=params.query?'No searchable photos here yet':'No photos here yet';
+ $('empty').querySelector('p').textContent=params.query?'Check indexing progress or broaden your filters.':(params.camera||params.year||params.month)?'Try another camera or date filter.':collections?'Browse the library and press S to add a photo to your active collection.':'Open Import media to add photos and process the inbox.';
  if(empty||grid)clearPreview();
  if(empty)return;
  if(grid){
@@ -225,6 +243,16 @@ $('openImport').onclick=()=>{
    }finally{uploading=false;e.target.value='';renderImportStatus();}
  });
 };
+$('searchForm').onsubmit=safe(async e=>{
+ e.preventDefault();
+ params.query=$('query').value.trim();
+ mode=params.query?'grid':mode;
+ $('clearSearch').hidden=!params.query;
+ if(params.query)$('searchStatus').textContent='Searching…';
+ try{await reset();}catch(error){total=0;items.clear();render();throw error;}
+});
+$('clearSearch').onclick=safe(async()=>{$('query').value=params.query='';await reset();});
+$('retrySearch').onclick=safe(async()=>{await post('search/retry');await refresh();});
 $('active').onchange=safe(async e=>{active=Number(e.target.value);localStorage.active=active;if(collections)viewCol=active;await refresh();await reset(collections?null:localStorage.lastPhoto);});
 for(const id of ['camera','year','month','sort'])$(id).onchange=safe(async e=>{params[id]=e.target.value;if(id==='year')updateDateFilters();await reset();});
 $('libNav').onclick=safe(async()=>{collections=false;await reset(localStorage.libraryFocus||localStorage.lastPhoto||'sample');});
@@ -249,4 +277,9 @@ $('aboutNav').onclick=()=>aboutDialog.showModal();
 aboutDialog.addEventListener('click',e=>{if(e.target===aboutDialog)aboutDialog.close();});
 dialog.addEventListener('click',e=>{if(e.target===dialog)dialog.close();});
 await safe(async()=>{await refresh();await reset(localStorage.lastPhoto||'sample');})();
-setInterval(safe(async()=>{const old=state.count;await refresh();if(old!==state.count)await reset(items.get(pos)?.id);}),6500);
+setInterval(safe(async()=>{
+ const old=state.count;
+ await refresh();
+ const firstMatches=params.query&&!total&&snapshot!==null&&state.search.snapshot>snapshot;
+ if((!params.query&&old!==state.count)||firstMatches)await reset(items.get(pos)?.id);
+}),6500);
