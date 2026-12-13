@@ -12,13 +12,14 @@ const shapes={
  grid:'<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
  expand:'<path d="M14 3h7v7m-7 0 7-7M10 21H3v-7m7 0-7 7"/>',left:'<path d="m15 5-7 7 7 7"/>',right:'<path d="m9 5 7 7-7 7"/>',
  info:'<circle cx="12" cy="12" r="9"/><path d="M12 11v6m0-10v.5"/>',camera:'<path d="M3 7h4l2-3h6l2 3h4v13H3z"/><circle cx="12" cy="13" r="4"/>',
- film:'<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M7 5v14M17 5v14M2 10h5m-5 4h5m10-4h5m-5 4h5"/>',sort:'<path d="M4 6h16M4 12h11M4 18h6"/>'
+ film:'<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M7 5v14M17 5v14M2 10h5m-5 4h5m10-4h5m-5 4h5"/>'
 };
 function icons(){document.querySelectorAll('i[data-i]:empty').forEach(i=>i.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true">'+shapes[i.dataset.i]+'</svg>');}
 icons();
 let state={},active=Number(localStorage.active)||1,viewCol=active,collections=false,mode='loupe',pos=0,total=0,pageStart=0,items=new Map(),version=0,busyStar=false;
 let snapshot=null;
-const params={query:'',camera:'',year:'',month:'',sort:'newest'};
+const params={query:'',camera:'',year:'',month:'',sort:localStorage.photoOrder==='oldest'?'oldest':'newest'};
+$('sort').value=params.sort;
 const dialog=$('dialog');
 const binDialog=$('binDialog');
 let movingToBin=false,binBusy=false,binOffset=0;
@@ -247,7 +248,7 @@ function render(){
  $('collectionBar').hidden=!collections;$('heading').textContent=collections?'Collections':'Photo library';
  $('libNav').classList.toggle('active',!collections);$('colNav').classList.toggle('active',collections);
  $('loupe').classList.toggle('selected',!grid);$('grid').classList.toggle('selected',grid);
- $('sort').closest('.sort').hidden=Boolean(params.query);
+ $('photoOrder').hidden=Boolean(params.query);
  $('clearSearch').hidden=!params.query;
  renderSearchStatus();
  $('empty').querySelector('h2').textContent=params.query?'No searchable photos here yet':'No photos here yet';
@@ -340,7 +341,12 @@ $('searchForm').onsubmit=safe(async e=>{
 $('clearSearch').onclick=safe(async()=>{$('query').value=params.query='';await reset();});
 $('retrySearch').onclick=safe(async()=>{await post('search/retry');await refresh();});
 $('active').onchange=safe(async e=>{active=Number(e.target.value);localStorage.active=active;if(collections)viewCol=active;await refresh();await reset(collections?null:localStorage.lastPhoto);});
-for(const id of ['camera','year','month','sort'])$(id).onchange=safe(async e=>{
+$('sort').onchange=safe(async e=>{
+ params.sort=e.target.value;
+ localStorage.photoOrder=params.sort;
+ await reset();
+});
+for(const id of ['camera','year','month'])$(id).onchange=safe(async e=>{
  params[id]=e.target.value;
  if(id==='year'){
    const available=state.months.some(date=>date.startsWith(params.year)&&date.slice(5)===params.month);
