@@ -190,7 +190,15 @@ function showPreview(photo){
  function display(img){
    img.id='hero';
    img.alt=photo.name;
+   function updateFit(){
+     if($('hero')!==img)return;
+     const canFill=img.naturalHeight>0 && img.naturalWidth>=img.naturalHeight;
+     img.classList.toggle('can-fill',canFill);
+     $('fit').hidden=!canFill;
+   }
+   img.addEventListener('load',updateFit,{once:true});
    $('hero').replaceWith(img);
+   updateFit();
  }
  async function upgrade(url,level){
    const img=new Image();
