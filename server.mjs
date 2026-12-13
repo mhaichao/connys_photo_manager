@@ -3,6 +3,7 @@ import http from 'node:http';
 import fs from 'node:fs/promises';
 import {createReadStream,createWriteStream} from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import {fileURLToPath} from 'node:url';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
@@ -19,10 +20,16 @@ CREATE TABLE IF NOT EXISTS media(id INTEGER PRIMARY KEY,rel TEXT UNIQUE,source T
 CREATE INDEX IF NOT EXISTS dates ON media(date,id);
 CREATE TABLE IF NOT EXISTS collections(id INTEGER PRIMARY KEY,name TEXT UNIQUE COLLATE NOCASE);
 CREATE TABLE IF NOT EXISTS stars(collection INTEGER REFERENCES collections(id),media INTEGER REFERENCES media(id),PRIMARY KEY(collection,media));
+CREATE TABLE IF NOT EXISTS library_info(key TEXT PRIMARY KEY,value TEXT NOT NULL);
 INSERT OR IGNORE INTO collections(id,name) VALUES(1,'My selects');`);
 const all=(sql,...args)=>db.prepare(sql).all(...args);
 const get=(sql,...args)=>db.prepare(sql).get(...args);
 const run=(sql,...args)=>db.prepare(sql).run(...args);
+run("INSERT OR IGNORE INTO library_info VALUES('preview_namespace',?)",randomUUID());
+const namespace=get("SELECT value FROM library_info WHERE key='preview_namespace'").value;
+const localCache=process.env.LOCALAPPDATA || process.env.XDG_CACHE_HOME || path.join(os.homedir(),'.cache');
+const previewDir=path.join(localCache,'ConnysPhotoManager','previews',namespace);
+await fs.mkdir(previewDir,{recursive:true});
 const exists=file=>fs.stat(file).catch(()=>null);
 let processing=false,lastError='',lastScan='';
 function fallbackDate(file,stat){
@@ -56,6 +63,7 @@ async function finishMove(row){
   const dest=path.join(photos,row.rel);
   if(!await exists(dest)) await fs.rename(row.source,dest);
   run('UPDATE media SET source=NULL WHERE id=?',row.id);
+  warmPreviews(row.id);
 }
 async function scan(){
   if(processing) return;
@@ -88,33 +96,66 @@ const pending=new Map(),queue=[];
 let workers=0;
 function next(){
   while(workers<3 && queue.length){
+    queue.sort((a,b)=>a.priority-b.priority);
     const job=queue.shift();workers++;
-    job().finally(()=>{workers--;next()});
+    job.run().finally(()=>{workers--;next()});
   }
 }
-async function preview(row,size){
-  const target=path.join(cache,row.id+'-'+size+'.jpg');
+async function preview(row,size,priority){
+  const target=path.join(previewDir,row.id+'-'+size+'.jpg');
   if(await exists(target)) return target;
-  if(!pending.has(target)){
-    const promise=new Promise((resolve,reject)=>{
-      queue.push(async()=>{
-        const temp=target+'.'+randomUUID()+'.jpg';
-        try{
-          await exec('magick',['-limit','thread','2','-define','jpeg:size='+size+'x'+size,path.join(photos,row.rel)+'[0]','-auto-orient','-thumbnail',size+'x'+size+'>','-colorspace','sRGB','-strip','-quality',size===320?'78':'87',temp]);
-          await fs.rename(temp,target);resolve(target);
-        }catch(e){await fs.rm(temp,{force:true});reject(e);}
-      });next();
-    }).finally(()=>pending.delete(target));
-    pending.set(target,promise);
+  const queued=pending.get(target);
+  if(queued){
+    queued.priority=Math.min(priority,queued.priority);
+    return queued.promise;
   }
-  return pending.get(target);
+  const {promise,resolve,reject}=Promise.withResolvers();
+  const job={priority,promise,async run(){
+    const temp=target+'.'+randomUUID()+'.jpg';
+    try{
+      await exec('magick',['-limit','thread','2','-define','jpeg:size='+size+'x'+size,path.join(photos,row.rel)+'[0]','-auto-orient','-thumbnail',size+'x'+size+'>','-colorspace','sRGB','-strip','-quality',size===320?'78':'87',temp]);
+      await fs.rename(temp,target);
+      resolve(target);
+    }catch(e){
+      reject(e);
+      await fs.rm(temp,{force:true}).catch(console.error);
+    }finally{pending.delete(target);}
+  }};
+  pending.set(target,job);
+  queue.push(job);
+  next();
+  return job.promise;
+}
+let warmCursor=0,warming=false;
+async function warmPreviews(startId){
+  if(startId)warmCursor=Math.min(warmCursor,startId-1);
+  if(warming)return;
+  warming=true;
+  try{
+    for(;;){
+      const rows=all('SELECT id,rel FROM media WHERE id>? AND video=0 AND source IS NULL ORDER BY id LIMIT 64',warmCursor);
+      if(!rows.length)break;
+      warmCursor=rows.at(-1).id;
+      for(const row of rows){
+        try{await preview(row,960,3);}catch(e){console.error('Could not prepare preview for '+row.rel,e.message);}
+      }
+      await delay(20);
+    }
+  }catch(e){console.error('Preview backfill failed',e);}
+  finally{warming=false;}
 }
 const json=(res,obj,status=200)=>{res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(obj));};
 async function body(req){let s='';for await(const c of req){s+=c;if(s.length>4096)throw Error('Request too large');}return JSON.parse(s);}
 function criteria(q){
   const parts=['video=0','source IS NULL'],args=[];
   for(const key of ['make','model'])if(q.get(key)){parts.push(key+'=?');args.push(q.get(key));}
-  if(q.get('month')){parts.push("substr(date,1,7)=?");args.push(q.get('month'));}
+  if(q.has('cameraMake') && q.has('cameraModel')){
+    parts.push("coalesce(make,'')=? AND coalesce(model,'')=?");
+    args.push(q.get('cameraMake'),q.get('cameraModel'));
+  }
+  if(q.get('year')){parts.push('substr(date,1,4)=?');args.push(q.get('year'));}
+  const month=q.get('month');
+  if(month){parts.push(month.length===2?'substr(date,6,2)=?':'substr(date,1,7)=?');args.push(month);}
   if(q.get('collection')){parts.push('id IN (SELECT media FROM stars WHERE collection=?)');args.push(q.get('collection'));}
   return [parts.join(' AND '),args];
 }
@@ -124,7 +165,8 @@ async function serve(req,res){
   if(p==='/api/state'){
     const rows=all('SELECT id,name,(SELECT COUNT(*) FROM stars WHERE collection=c.id) AS count FROM collections c ORDER BY id');
     const count=get('SELECT COUNT(*) n FROM media WHERE video=0 AND source IS NULL').n;
-    return json(res,{collections:rows,count,videos:get('SELECT COUNT(*) n FROM media WHERE video=1 AND source IS NULL').n,months:all('SELECT DISTINCT substr(date,1,7) val FROM media WHERE video=0 AND source IS NULL ORDER BY val DESC').map(x=>x.val),makes:all("SELECT DISTINCT make FROM media WHERE video=0 AND make<>'' ORDER BY make").map(x=>x.make),models:all("SELECT DISTINCT model FROM media WHERE video=0 AND model<>'' ORDER BY model").map(x=>x.model),processing,lastError,lastScan,inbox,folder:photos});
+    const cameras=all("SELECT DISTINCT coalesce(make,'') AS make,coalesce(model,'') AS model FROM media WHERE video=0 AND source IS NULL AND (make<>'' OR model<>'') ORDER BY make,model");
+    return json(res,{collections:rows,count,cameras,previewNamespace:namespace,videos:get('SELECT COUNT(*) n FROM media WHERE video=1 AND source IS NULL').n,months:all('SELECT DISTINCT substr(date,1,7) val FROM media WHERE video=0 AND source IS NULL ORDER BY val DESC').map(x=>x.val),makes:all("SELECT DISTINCT make FROM media WHERE video=0 AND make<>'' ORDER BY make").map(x=>x.make),models:all("SELECT DISTINCT model FROM media WHERE video=0 AND model<>'' ORDER BY model").map(x=>x.model),processing,lastError,lastScan,inbox,folder:photos});
   }
   if(p==='/api/photos'){
     const [where,args]=criteria(q), total=get('SELECT COUNT(*) n FROM media WHERE '+where,...args).n;
@@ -177,14 +219,16 @@ async function serve(req,res){
     }finally{await Promise.all([zip,list].map(f=>fs.rm(f,{force:true})));}
     return;
   }
-  const match=p.match(/^\/image\/(\d+)\/(small|large)$/);
+  const match=p.match(/^\/image\/(\d+)\/(small|medium|large)$/);
   if(match){
     const row=get('SELECT id,rel FROM media WHERE id=? AND video=0 AND source IS NULL',match[1]);
     if(!row)return json(res,{error:'Photo unavailable'},404);
-    const file=await preview(row,match[2]==='small'?320:1920);
+    const size={small:320,medium:960,large:1920}[match[2]];
+    const priority=req.headers['x-preview-prefetch']?2:size===320?1:0;
+    const file=await preview(row,size,priority);
     res.writeHead(200,{'Content-Type':'image/jpeg','Cache-Control':'private,max-age=31536000,immutable'});await pipeline(createReadStream(file),res);return;
   }
-  const assets={'/':['index.html','text/html'],'/app.js':['app.js','text/javascript'],'/style.css':['style.css','text/css'],'/icon.svg':['icon.svg','image/svg+xml']};
+  const assets={'/':['index.html','text/html'],'/library':['index.html','text/html'],'/conny.webp':['conny.webp','image/webp'],'/app.js':['app.js','text/javascript'],'/style.css':['style.css','text/css'],'/icon.svg':['icon.svg','image/svg+xml']};
   if(!assets[p])return json(res,{error:'Not found'},404);
   res.writeHead(200,{'Content-Type':assets[p][1]+'; charset=utf-8'});res.end(await fs.readFile(path.join(publicDir,assets[p][0])));
 }
@@ -214,5 +258,6 @@ server.once('error',async error=>{
   process.exitCode=1;
 });
 server.listen(port,'127.0.0.1',()=>{
+  void warmPreviews();
   console.log('Conny’s Photo Manager is running. Open '+address);
 });

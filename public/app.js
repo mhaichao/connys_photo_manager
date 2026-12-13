@@ -16,22 +16,35 @@ const shapes={
 function icons(){document.querySelectorAll('i[data-i]:empty').forEach(i=>i.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true">'+shapes[i.dataset.i]+'</svg>');}
 icons();
 let state={},active=Number(localStorage.active)||1,viewCol=active,collections=false,mode='loupe',pos=0,total=0,pageStart=0,items=new Map(),version=0,busyStar=false;
-const params={make:'',model:'',month:'',sort:'newest'};
-const $hero=$('hero'), dialog=$('dialog');
+const params={camera:'',year:'',month:'',sort:'newest'};
+const dialog=$('dialog');
 let timer;
 function toast(s){$('toast').textContent=s;$('toast').style.display='block';clearTimeout(timer);timer=setTimeout(()=>$('toast').style.display='none',2700);}
 async function api(route,opts){const res=await fetch('/api/'+route,opts);const data=await res.json();if(!res.ok)throw Error(data.error);return data;}
 const post=(route,obj)=>api(route,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(obj)});
 function opts(el,rows,val){el.replaceChildren(...rows.map(([text,value])=>new Option(text,value)));el.value=val;}
-function monthLabel(str){return new Date(str+'-15T12:00:00').toLocaleDateString('en-US',{month:'long',year:'numeric'});}
+function updateDateFilters(){
+ const dates=state.months.filter(date=>/^\d{4}-(0[1-9]|1[0-2])$/.test(date));
+ const years=[...new Set(dates.map(date=>date.slice(0,4)))];
+ const months=[...new Set(dates.filter(date=>date.startsWith(params.year)).map(date=>date.slice(5)))].sort();
+ if(!months.includes(params.month))params.month='';
+ opts($('year'),[['All years',''],...years.map(year=>[year,year])],params.year);
+ opts($('month'),[['All months',''],...months.map(month=>[
+   new Date(2000,Number(month)-1,1).toLocaleString('en-US',{month:'long'}),month
+ ])],params.month);
+}
 async function refresh(){
  state=await api('state');
  if(!state.collections.some(c=>c.id===active))active=state.collections[0].id;
  if(!state.collections.some(c=>c.id===viewCol))viewCol=active;
  opts($('active'),state.collections.map(c=>[c.name,c.id]),active);
  opts($('viewCollection'),state.collections.map(c=>[c.name+' ('+c.count+')',c.id]),viewCol);
- for(const [key,first,data] of [['make','All makers',state.makes],['model','All models',state.models],['month','All dates',state.months]])
-   opts($(key),[[first,''],...data.map(x=>[key==='month'?monthLabel(x):x,x])],params[key]);
+ const cameras=state.cameras.map(({make,model})=>{
+   const label=model.toLowerCase().startsWith(make.toLowerCase()+' ')?model:[make,model].filter(Boolean).join(' ');
+   return [label,JSON.stringify([make,model])];
+ });
+ opts($('camera'),[['All cameras',''],...cameras],params.camera);
+ updateDateFilters();
  $('status').textContent=state.lastError?'Import needs attention':state.processing?'Organizing media…':'Library online';
  renderImportStatus();
  $('status').title=state.lastError||state.folder;
@@ -40,7 +53,13 @@ async function refresh(){
 }
 async function load(offset=0,focus){
  const serial=++version;
- const q=new URLSearchParams({...params,active,offset});
+ const {camera,...filters}=params;
+ const q=new URLSearchParams({...filters,active,offset});
+ if(camera){
+   const [make,model]=JSON.parse(camera);
+   q.set('cameraMake',make);
+   q.set('cameraModel',model);
+ }
  if(collections)q.set('collection',viewCol);
  if(focus)q.set('focus',focus);
  const data=await api('photos?'+q);
@@ -62,7 +81,51 @@ async function go(n){
  render();
 }
 const ratio=s=>{if(!s)return 0;const [a,b=1]=String(s).split('/');return Number(a)/Number(b);};
-const imageUrl=(id,s)=>'/image/'+id+'/'+s;
+const imageUrl=(id,s)=>'/image/'+id+'/'+s+'?library='+state.previewNamespace;
+let selection;
+function clearPreview(){
+ if(!selection)return;
+ clearTimeout(selection.timer);
+ selection.controller.abort();
+ for(const img of selection.loading)img.removeAttribute('src');
+ selection=null;
+}
+function showPreview(photo){
+ const medium=imageUrl(photo.id,'medium');
+ if(selection?.medium===medium)return;
+ clearPreview();
+ const current=selection={medium,level:0,controller:new AbortController(),loading:new Set()};
+ function display(img){
+   img.id='hero';
+   img.alt=photo.name;
+   $('hero').replaceWith(img);
+ }
+ async function upgrade(url,level){
+   const img=new Image();
+   img.fetchPriority='high';
+   current.loading.add(img);
+   try{
+     img.src=url;
+     await img.decode();
+     if(selection===current && level>current.level){
+       current.level=level;
+       display(img);
+     }
+   }catch{ /* Keep the available preview if a request fails or navigation cancels it. */ }
+   finally{current.loading.delete(img);}
+ }
+ void upgrade(medium,1);
+ const thumb=new Image();
+ thumb.src=imageUrl(photo.id,'small');
+ display(thumb);
+ current.timer=setTimeout(()=>upgrade(imageUrl(photo.id,'large'),2),300);
+ for(const index of [pos+1,pos-1]){
+   const neighbor=items.get(index);
+   if(neighbor)fetch(imageUrl(neighbor.id,'medium'),{
+     priority:'low',signal:current.controller.signal,headers:{'X-Preview-Prefetch':'1'}
+   }).then(response=>response.arrayBuffer()).catch(()=>{});
+ }
+}
 function card(p,index,grid){
  const b=document.createElement('button');b.className=grid?'tile':'thumb'+(index===pos?' current':'');b.title=p.name;b.setAttribute('aria-label','View '+p.name);
  const img=new Image();img.alt='';img.loading=grid?'lazy':'eager';img.src=imageUrl(p.id,'small');b.append(img);
@@ -84,7 +147,8 @@ function render(){
  $('collectionBar').hidden=!collections;$('heading').textContent=collections?'Collections':'Photo library';
  $('libNav').classList.toggle('active',!collections);$('colNav').classList.toggle('active',collections);
  $('loupe').classList.toggle('selected',!grid);$('grid').classList.toggle('selected',grid);
- $('empty').querySelector('p').textContent=Object.values(params).slice(0,3).some(Boolean)?'Try another camera or date filter.':collections?'Browse the library and press S to add a photo to your active collection.':'Open Import media to add photos and process the inbox.';
+ $('empty').querySelector('p').textContent=(params.camera||params.year||params.month)?'Try another camera or date filter.':collections?'Browse the library and press S to add a photo to your active collection.':'Open Import media to add photos and process the inbox.';
+ if(empty||grid)clearPreview();
  if(empty)return;
  if(grid){
    $('gridview').replaceChildren(...Array.from(items,([i,p])=>card(p,i,true)));
@@ -94,8 +158,7 @@ function render(){
  }
  const p=items.get(pos);if(!p)return;
  localStorage.lastPhoto=p.id;
- const src=imageUrl(p.id,'large');
- if($hero.getAttribute('src')!==src){$hero.src=src;$hero.alt=p.name;}
+ showPreview(p);
  $('filename').textContent=p.name;$('counter').textContent=String(pos+1).padStart(3,'0')+' / '+String(total).padStart(3,'0');
  $('prev').disabled=pos===0;$('next').disabled=pos===total-1;
  $('cam').textContent=p.model||'Unknown model';$('maker').textContent=p.make||'Unknown maker';
@@ -110,7 +173,6 @@ function render(){
  const start=Math.max(0,Math.min(total-11,pos-5));
  $('strip').replaceChildren(...Array.from({length:Math.min(11,total)},(_,i)=>items.get(start+i)?card(items.get(start+i),start+i,false):null).filter(Boolean));
  $('strip').querySelector('.current')?.scrollIntoView({block:'nearest',inline:'nearest',behavior:'instant',container:'nearest'});
- for(const n of [pos+1,pos-1]){const x=items.get(n);if(x){const img=new Image();img.src=imageUrl(x.id,'large');}}
 }
 async function toggleStar(){
  const p=items.get(pos);if(!p||busyStar||mode==='grid')return;
@@ -164,9 +226,9 @@ $('openImport').onclick=()=>{
  });
 };
 $('active').onchange=safe(async e=>{active=Number(e.target.value);localStorage.active=active;if(collections)viewCol=active;await refresh();await reset(collections?null:localStorage.lastPhoto);});
-for(const id of ['make','model','month','sort'])$(id).onchange=safe(async e=>{params[id]=e.target.value;await reset();});
+for(const id of ['camera','year','month','sort'])$(id).onchange=safe(async e=>{params[id]=e.target.value;if(id==='year')updateDateFilters();await reset();});
 $('libNav').onclick=safe(async()=>{collections=false;await reset(localStorage.libraryFocus||localStorage.lastPhoto||'sample');});
-$('colNav').onclick=safe(async()=>{if(!collections)localStorage.libraryFocus=localStorage.lastPhoto||'';collections=true;viewCol=active;for(const k of ['make','model','month'])params[k]='';await refresh();await reset();});
+$('colNav').onclick=safe(async()=>{if(!collections)localStorage.libraryFocus=localStorage.lastPhoto||'';collections=true;viewCol=active;for(const k of ['camera','year','month'])params[k]='';await refresh();await reset();});
 $('viewCollection').onchange=safe(async e=>{viewCol=Number(e.target.value);await refresh();await reset();});
 $('loupe').onclick=safe(async()=>{mode='loupe';await go(pos);});
 $('grid').onclick=safe(async()=>{mode='grid';if(await load(Math.floor(pos/60)*60))render();});
@@ -177,11 +239,14 @@ $('fit').onclick=()=>{const fit=$('canvas').classList.toggle('contain');$('fit')
 async function full(){if(document.fullscreenElement)await document.exitFullscreen();else await $('canvas').requestFullscreen();}
 $('expand').onclick=safe(full);
 document.addEventListener('keydown',safe(async e=>{
- if(dialog.open||['INPUT','SELECT','TEXTAREA'].includes(e.target.tagName)||e.ctrlKey||e.altKey||e.metaKey||mode==='grid'||!total)return;
+ if(dialog.open||$('aboutDialog').open||['INPUT','SELECT','TEXTAREA'].includes(e.target.tagName)||e.ctrlKey||e.altKey||e.metaKey||mode==='grid'||!total)return;
  const k=e.key.toLowerCase();
  if(['arrowleft','arrowright','s','f'].includes(k))e.preventDefault();
  if(k==='arrowleft')await go(pos-1);if(k==='arrowright')await go(pos+1);if(k==='s'&&!e.repeat)await toggleStar();if(k==='f'&&!e.repeat)await full();
 }));
+const aboutDialog=$('aboutDialog');
+$('aboutNav').onclick=()=>aboutDialog.showModal();
+aboutDialog.addEventListener('click',e=>{if(e.target===aboutDialog)aboutDialog.close();});
 dialog.addEventListener('click',e=>{if(e.target===dialog)dialog.close();});
 await safe(async()=>{await refresh();await reset(localStorage.lastPhoto||'sample');})();
 setInterval(safe(async()=>{const old=state.count;await refresh();if(old!==state.count)await reset(items.get(pos)?.id);}),6500);

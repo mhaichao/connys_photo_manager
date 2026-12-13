@@ -1,6 +1,6 @@
 # Conny’s Photo Manager
 
-A local, single-user photo browser for Windows. Run it on the computer that stores your photos. The catalog, previews, and collections stay on that computer.
+A local, single-user photo browser for Windows. The library folder can be on a local disk or a network share. The app keeps browsing previews on the computer running the server.
 
 ## Run
 
@@ -35,6 +35,8 @@ To choose a different port, set `PORT` before starting the server. Back up the e
 
 ## Browse and collect
 
-Use **← / →** to move between photos, **S** to toggle the current photo in the active collection, and **F** for full screen. **Fit** shows the entire photo. The loupe preloads its neighbors. Grid pages and a windowed filmstrip keep browser memory bounded. Preview files are generated on demand and cached on disk.
+Use **← / →** to move between photos, **S** to toggle the current photo in the active collection, and **F** for full screen. **Fit** shows the entire photo. The viewer shows the filmstrip thumbnail while a 960-pixel preview loads and preloads the adjacent photos at that size. After you pause for 300 milliseconds, it loads a sharper preview up to 1920 pixels on the long edge. Grid pages and a windowed filmstrip keep browser memory bounded.
 
-Use **+** beside the active collection to create a collection. Use the maker, model, and date filters to narrow the library. Open **Collections** to review a collection and use **Export originals** for a ZIP containing the original files at full resolution, grouped by year and month. ZIP creation temporarily uses disk space in the library cache.
+Browsing previews are prepared in the background for existing photos at startup and for new photos during import. On Windows, previews are cached per library under `%LOCALAPPDATA%\ConnysPhotoManager\previews`. The cache can be deleted with the server stopped and will rebuild as you browse and during background processing.
+
+Use **+** beside the active collection to create a collection. Use the camera, year, and month filters to narrow the library. Open **Collections** to review a collection and use **Export originals** for a ZIP containing the original files at full resolution, grouped by year and month. ZIP creation temporarily uses disk space in the library cache.
