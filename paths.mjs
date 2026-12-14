@@ -1,20 +1,27 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 
-import {libraryLocation} from './library-location.mjs';
+import {libraryLocations} from './library-location.mjs';
 
-export const root = await libraryLocation();
-export const inbox = path.join(root, 'Inbox');
-export const photos = path.join(root, 'Photos');
-export const bin = path.join(root, 'Bin');
+export const {root,mediaRoot} = await libraryLocations();
+export const inbox = path.join(mediaRoot, 'Inbox');
+export const photos = path.join(mediaRoot, 'Photos');
+export const bin = path.join(mediaRoot, 'Bin');
 export const cache = path.join(root, '.cache');
 export const video = /\.(mp4|mov|m4v|avi|mkv|webm|mts|m2ts|3gp)$/i;
 export const supported = /\.(jpe?g|png|webp|tiff?|heic|heif|avif)$/i;
 
-export async function* walk(dir) {
-  for (const item of await fs.readdir(dir, {withFileTypes:true})) {
+export async function* walk(dir,onError) {
+  let items;
+  try { items=await fs.readdir(dir,{withFileTypes:true}); }
+  catch(error){
+    if(!onError)throw error;
+    onError(dir,error);
+    return;
+  }
+  for (const item of items) {
     const file = path.join(dir, item.name);
-    if (item.isDirectory()) yield* walk(file);
+    if (item.isDirectory()) yield* walk(file,onError);
     else if (item.isFile()) yield file;
   }
 }

@@ -24,6 +24,7 @@ $('sort').value=params.sort;
 const dialog=$('dialog');
 const binDialog=$('binDialog');
 let movingToBin=false,binBusy=false,binOffset=0;
+let loadingPhotos=false,renderedPhoto=null;
 let timer;
 function toast(s){$('toast').textContent=s;$('toast').style.display='block';clearTimeout(timer);timer=setTimeout(()=>$('toast').style.display='none',2700);}
 async function api(route,opts){const res=await fetch('/api/'+route,opts);const data=await res.json();if(!res.ok)throw Error(data.error);return data;}
@@ -51,6 +52,7 @@ function renderSearchStatus(){
  $('query').disabled=$('searchForm').querySelector('[type=submit]').disabled=!search.configured;
 }
 async function refresh(){
+ syncBinButton();
  state=await api('state');
  $('binCount').hidden=!state.binCount;
  $('binCount').textContent=state.binCount.toLocaleString();
@@ -75,20 +77,28 @@ async function reloadCurrent(focus){
  const offset=mode==='grid'?pageStart:Math.max(0,pos-20);
  if(await load(offset,mode==='loupe'?focus:undefined))render();
 }
+const photoView=()=>JSON.stringify([params,collections?viewCol:null,active]);
+function displayedPhoto(){
+ if(!loadingPhotos&&mode==='loupe'&&renderedPhoto?.view===photoView()&&renderedPhoto.photo.id===items.get(pos)?.id)return renderedPhoto.photo;
+}
+function syncBinButton(){
+ $('moveToBin').disabled=movingToBin||!displayedPhoto();
+}
 async function moveToBin(){
- const photo=items.get(pos);
- if(!photo||movingToBin||mode==='grid')return;
+ const photo=displayedPhoto();
+ if(!photo||movingToBin)return;
  movingToBin=true;
- $('moveToBin').disabled=true;
+ syncBinButton();
  try{
    await post('bin/move',{id:photo.id});
+   if(renderedPhoto?.photo.id===photo.id)renderedPhoto=null;
    if(String(photo.id)===localStorage.lastPhoto)delete localStorage.lastPhoto;
    if(String(photo.id)===localStorage.libraryFocus)delete localStorage.libraryFocus;
    await refresh();
    await reloadCurrent();
    if(!total&&document.fullscreenElement)await document.exitFullscreen();
    toast('Moved to Bin');
- }finally{movingToBin=false;$('moveToBin').disabled=false;}
+ }finally{movingToBin=false;syncBinButton();}
 }
 function confirmBinEmpty(confirming){
  $('binActions').hidden=confirming;
@@ -143,26 +153,32 @@ async function runBinAction(action){
 }
 async function load(offset=0,focus){
  const serial=++version;
- const {camera,...filters}=params;
- const q=new URLSearchParams({...filters,active,offset});
- if(camera){
-   const [make,model]=JSON.parse(camera);
-   q.set('cameraMake',make);
-   q.set('cameraModel',model);
+ loadingPhotos=true;
+ syncBinButton();
+ try{
+   const {camera,...filters}=params;
+   const q=new URLSearchParams({...filters,active,offset});
+   if(camera){
+     const [make,model]=JSON.parse(camera);
+     q.set('cameraMake',make);
+     q.set('cameraModel',model);
+   }
+   if(params.query && snapshot!==null)q.set('snapshot',snapshot);
+   if(collections)q.set('collection',viewCol);
+   if(focus)q.set('focus',focus);
+   const data=await api('photos?'+q);
+   if(serial!==version)return false;
+   snapshot=data.snapshot??null;
+   total=data.total;
+   pageStart=data.offset;
+   items=new Map(data.rows.map((p,i)=>[pageStart+i,p]));
+   if(focus)pos=data.focus;
+   pos=Math.max(0,Math.min(pos,total-1));
+   return true;
+ }catch(error){if(serial!==version)return false;throw error;}
+ finally{
+   if(serial===version){loadingPhotos=false;syncBinButton();}
  }
- if(params.query && snapshot!==null)q.set('snapshot',snapshot);
- if(collections)q.set('collection',viewCol);
- if(focus)q.set('focus',focus);
- let data;
- try{data=await api('photos?'+q);}catch(error){if(serial!==version)return false;throw error;}
- if(serial!==version)return false;
- snapshot=data.snapshot??null;
- total=data.total;
- pageStart=data.offset;
- items=new Map(data.rows.map((p,i)=>[pageStart+i,p]));
- if(focus)pos=data.focus;
- pos=Math.max(0,Math.min(pos,total-1));
- return true;
 }
 const safe=handler=>async(...args)=>{try{await handler(...args);}catch(e){toast(e.message);}};
 async function reset(focus){snapshot=null;pos=0;if(await load(0,focus))render();}
@@ -308,6 +324,8 @@ function setStar(p){
 }
 function render(){
  const empty=!total,grid=mode==='grid';
+ renderedPhoto=null;
+ syncBinButton();
  renderCollectionPreview();
  $('workspace').hidden=empty||grid;$('film').hidden=empty||grid;$('empty').hidden=!empty;
  $('gridview').hidden=empty||!grid;$('pager').hidden=empty||!grid||total<=60;
@@ -330,6 +348,8 @@ function render(){
  const p=items.get(pos);if(!p)return;
  localStorage.lastPhoto=p.id;
  showPreview(p);
+ renderedPhoto={photo:p,view:photoView()};
+ syncBinButton();
  $('filename').textContent=p.name;$('counter').textContent=String(pos+1).padStart(3,'0')+' / '+String(total).padStart(3,'0');
  $('prev').disabled=pos===0;$('next').disabled=pos===total-1;
  $('cam').textContent=p.model||'Unknown model';$('maker').textContent=p.make||'Unknown maker';
@@ -346,7 +366,7 @@ function render(){
  $('strip').querySelector('.current')?.scrollIntoView({block:'nearest',inline:'nearest',behavior:'instant',container:'nearest'});
 }
 async function toggleStar(){
- const p=items.get(pos);if(!p||busyStar||mode==='grid')return;
+ const p=displayedPhoto();if(!p||busyStar)return;
  busyStar=true;
  try{
    const id=active,starred=!p.starred;
@@ -362,7 +382,7 @@ $('newCol').onclick=()=>{show('<h2>New collection</h2><form id="newForm"><label 
  $('newForm').onsubmit=async e=>{e.preventDefault();try{const {id}=await post('collections',{name:$('name').value});active=viewCol=id;localStorage.active=id;dialog.close();await refresh();await reset(collections?null:localStorage.lastPhoto);toast('Collection created');}catch(err){$('error').textContent=err.message;}};};
 let uploading=false,starting=false;
 function renderImportStatus(){
- const {processing,lastError,lastScan,inboxProgress}=state;
+ const {processing,lastError,lastScan,inboxProgress,issueCount}=state;
  const running=starting||processing;
  const total=inboxProgress?.total;
  const processed=inboxProgress?.processed;
@@ -375,6 +395,9 @@ function renderImportStatus(){
  if(!button)return;
  button.disabled=running||uploading;
  $('choose').disabled=uploading;
+ const issues=$('importIssues');
+ issues.hidden=!issueCount;
+ if(issueCount)issues.firstElementChild.textContent='View '+issueCount.toLocaleString()+(issueCount===1?' import issue':' import issues');
  const progress=$('inboxProgress');
  progress.hidden=!running;
  if(hasTotal){
@@ -400,7 +423,7 @@ function renderImportStatus(){
  if(status.textContent!==message)status.textContent=message;
 }
 $('openImport').onclick=()=>{
- show('<h2>Import media</h2><p>Add files here or copy them into the inbox folder. Select Process inbox when you’re ready to organize them.</p><label>Inbox folder</label><code id="inboxPath"></code><label>Organized originals</label><code id="folderPath"></code><p id="importStatus" role="status"></p><progress id="inboxProgress" aria-label="Inbox processing progress" hidden></progress><input type="file" id="upload" accept="image/*,video/*" multiple hidden><button id="choose">Add files to inbox</button> <button id="processInbox" class="primary">Process inbox</button>');
+ show('<h2>Import media</h2><p>Add files here or copy them into the inbox folder. Select Process inbox when you’re ready to organize them.</p><label>Inbox folder</label><code id="inboxPath"></code><label>Organized originals</label><code id="folderPath"></code><p id="importStatus" role="status"></p><p id="importIssues" hidden><a href="/api/inbox/issues" target="_blank" rel="noopener"></a></p><progress id="inboxProgress" aria-label="Inbox processing progress" hidden></progress><input type="file" id="upload" accept="image/*,video/*" multiple hidden><button id="choose">Add files to inbox</button> <button id="processInbox" class="primary">Process inbox</button>');
  $('inboxPath').textContent=state.inbox;
  $('folderPath').textContent=state.folder;
  renderImportStatus();

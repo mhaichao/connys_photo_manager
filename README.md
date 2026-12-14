@@ -1,6 +1,6 @@
 # Conny’s Photo Manager
 
-A local, single-user photo browser for macOS and Windows. The library folder can be on a local disk or a network share. The app keeps browsing previews on the computer running the server.
+A local, single-user photo browser for macOS and Windows. The catalog and browsing previews live on the computer running the server. Originals can live on a local disk or a network share.
 
 ## Run
 
@@ -48,15 +48,30 @@ npm start
 
 The app remembers this folder across restarts. Run `npm run library` to see the effective location. Until you choose one, it uses the project's `library` folder. The `PHOTO_HOME` environment variable takes precedence over the saved location.
 
-Choose an existing Conny’s Photo Manager library to open its catalog and collections, or a new folder to start an empty library. Switching locations leaves your previous library in place. To bring in loose photos, use the browser import or copy them into the selected library’s `Inbox`.
+Choose an existing local Conny’s Photo Manager library to open its catalog and collections, or a new folder to start an empty library. Switching locations leaves your previous library in place. To bring in loose photos, use the browser import or copy them into the selected media folder’s `Inbox`.
+
+### Keep media on a network share
+
+Choose a local folder for the catalog and use `--media` for the folder that holds `Inbox`, `Photos`, and `Bin`. Use a separate local catalog folder for each media library.
+
+```powershell
+npm run library -- "D:\Family Photo Catalog" --media "\\nas\photos\Family Photos"
+npm start
+```
+
+On macOS, pass the share’s mounted path, such as `/Volumes/Photos/Family Photos`. For environment-based configuration, set `PHOTO_HOME` to the local folder and `PHOTO_MEDIA_HOME` to the media folder together. `PHOTO_HOME` by itself uses that folder for both.
+
+To reopen an existing library from a share, stop every running copy of the app. Copy `catalog.sqlite` and its `catalog.sqlite-wal` file if present from the old library to a new, empty local catalog folder. Then run the command above with the original share folder as `--media`. This preserves the collection and Bin records in the catalog. Start the app and check them before retiring the old catalog copy.
 
 ## Organize media
 
 Drop files or folders into the library’s `Inbox`. Alternatively, use **Import media → Add files to inbox** to upload copies. When ready, select **Process inbox** in that dialog. The server runs one pass in the background while you browse, even if you close the tab. Files added after the pass collects its candidates wait for the next run. After checking that file size and modification time are stable, the organizer **moves** each supported file to `Photos/YYYY/MM/` within the library. Existing filenames receive a numeric suffix on collision. Copy very large files into a staging location first and move them into the inbox when complete.
 
+The next pass retries interrupted imports alongside new files. The import dialog links to a report listing every issue from the latest pass. If an older interrupted import has only a destination file and its identity cannot be verified, it remains pending. Recover the inbox original from backup when available and process the inbox again.
+
 Photos use the embedded capture timestamp when present. Videos use the container or stream creation timestamp. Dated filenames and finally file modification times provide fallbacks. Videos are archived alongside photos and excluded from the viewer. Image support depends on the codecs available in ImageMagick.
 
-To choose a different port, set `PORT` before starting the server. Back up the entire library directory, including `catalog.sqlite`, with the server stopped. The catalog tracks organized originals by path, so keep their paths intact.
+To choose a different port, set `PORT` before starting the server. With the server stopped, back up the local library directory containing `catalog.sqlite` and the media directory if you configured one separately. The catalog tracks organized originals by path, so keep their paths within the media directory intact.
 
 ## Browse and collect
 

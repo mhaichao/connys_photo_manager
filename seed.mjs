@@ -1,7 +1,7 @@
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import {inbox,root,walk,supported,video} from './paths.mjs';
-await fs.mkdir(inbox,{recursive:true});
+await Promise.all([root,inbox].map(dir=>fs.mkdir(dir,{recursive:true})));
 const marker=path.join(root,'.test-imported');
 if (await fs.stat(marker).catch(()=>null)) {
   console.log('Test set already imported.');

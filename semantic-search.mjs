@@ -2,6 +2,7 @@ import {spawn} from 'node:child_process';
 import {existsSync} from 'node:fs';
 import {createInterface} from 'node:readline';
 import {fileURLToPath} from 'node:url';
+import {Worker} from 'node:worker_threads';
 
 const model = 'google/siglip2-giant-opt-patch16-384';
 const workerFile = fileURLToPath(new URL('./semantic_worker.py', import.meta.url));
@@ -54,15 +55,58 @@ function encoder() {
   });
 }
 
-export function semanticSearch(db, preview) {
+function rankingWorker(catalog) {
+  let worker,lastRequest=0;
+  const waiting=new Map();
+  function start() {
+    const thread=new Worker(new URL('./semantic-ranker.mjs',import.meta.url),{workerData:catalog});
+    const failed=error=>{
+      if(worker!==thread)return;
+      worker=null;
+      for(const request of waiting.values())request.reject(error);
+      waiting.clear();
+    };
+    thread.on('error',failed);
+    thread.on('exit',code=>failed(Error('Search ranking worker stopped ('+code+').')));
+    thread.on('message',({request,ids,error})=>{
+      const job=waiting.get(request);
+      waiting.delete(request);
+      if(!waiting.size)thread.unref();
+      if(error)job?.reject(Error(error));
+      else job?.resolve(ids);
+    });
+    return thread;
+  }
+  return data=>new Promise((resolve,reject)=>{
+    worker??=start();
+    worker.ref();
+    const request=++lastRequest;
+    waiting.set(request,{resolve,reject});
+    try{worker.postMessage({...data,request});}
+    catch(error){
+      waiting.delete(request);
+      if(!waiting.size)worker.unref();
+      reject(error);
+    }
+  });
+}
+
+export function semanticSearch(db, preview, catalog) {
   const embed = encoder();
+  const rankInWorker=rankingWorker(catalog);
   db.exec(`CREATE TABLE IF NOT EXISTS photo_embeddings(
     seq INTEGER PRIMARY KEY, media_id INTEGER NOT NULL REFERENCES media(id) ON DELETE CASCADE,
-    model TEXT NOT NULL, vector BLOB NOT NULL, UNIQUE(model,media_id))`);
+    model TEXT NOT NULL, vector BLOB NOT NULL, UNIQUE(model,media_id));
+    CREATE INDEX IF NOT EXISTS embeddings_by_sequence ON photo_embeddings(model,seq);
+    INSERT OR IGNORE INTO library_info SELECT 'embedding_sequence',coalesce(max(seq),0) FROM photo_embeddings;
+    CREATE TRIGGER IF NOT EXISTS preserve_embedding_sequence AFTER INSERT ON photo_embeddings BEGIN
+      UPDATE library_info SET value=NEW.seq WHERE key='embedding_sequence' AND CAST(value AS INTEGER)<NEW.seq;
+    END;`);
   const pending = db.prepare(`SELECT id,rel FROM media WHERE id>? AND video=0 AND source IS NULL AND bin_state IS NULL
     AND NOT EXISTS(SELECT 1 FROM photo_embeddings WHERE model=? AND media_id=media.id)
     ORDER BY id LIMIT 1`);
-  const save = db.prepare('INSERT OR IGNORE INTO photo_embeddings(media_id,model,vector) SELECT id,?,? FROM media WHERE id=?');
+  const save = db.prepare(`INSERT OR IGNORE INTO photo_embeddings(seq,media_id,model,vector)
+    SELECT (SELECT CAST(value AS INTEGER)+1 FROM library_info WHERE key='embedding_sequence'),id,?,? FROM media WHERE id=?`);
   const summary = db.prepare(`SELECT count(*) FILTER(WHERE bin_state IS NULL) AS "indexed",
     coalesce(max(seq),0) snapshot FROM photo_embeddings JOIN media ON media.id=media_id WHERE photo_embeddings.model=?`);
   let indexing = false, cursor = 0, error = '', skipped = 0, stopped = false;
@@ -82,7 +126,7 @@ export function semanticSearch(db, preview) {
           if(e.code!=='PHOTO_UNAVAILABLE'){skipped++; console.error('Could not index', row.rel, e.message);}
           continue;
         }
-        try { save.run(model, await embed({image: file}), row.id); }
+        try { save.run(model,await embed({image:file}),row.id); }
         catch (e) {
           if(db.prepare('SELECT id FROM media WHERE id=? AND bin_state IS NULL').get(row.id))throw e;
         }
@@ -90,27 +134,33 @@ export function semanticSearch(db, preview) {
     } catch (e) { error = e.message; stopped = true; }
     finally { indexing = false; }
   }
-  let queryVector;
-  db.function('photo_similarity', bytes => {
-    const values = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    let score = 0;
-    for (let i = 0; i < queryVector.length; i++) score += values.getFloat32(i * 4, true) * queryVector[i];
-    return score;
-  });
-  async function rank(text, where, args, snapshot) {
-    const current = summary.get(model).snapshot;
-    if (!current) return {ids: [], snapshot: current};
-    snapshot = snapshot === null ? current : Math.min(current, Math.max(0, Number(snapshot) || 0));
-    const vector = await embed({text});
-    queryVector = Float32Array.from({length: vector.length / 4}, (_, i) => vector.readFloatLE(i * 4));
-    const ranked = db.prepare(`SELECT id FROM media JOIN
-      (SELECT media_id,vector FROM photo_embeddings WHERE model=? AND seq<=?) e ON e.media_id=media.id
-      WHERE ${where} ORDER BY photo_similarity(e.vector) DESC,id LIMIT 100`)
-      .all(model, snapshot, ...args);
-    return {ids: ranked.map(row => row.id), snapshot};
+  const rankings=new Map();
+  let revision=0;
+  const latestEmbedding=db.prepare('SELECT seq FROM photo_embeddings WHERE model=? ORDER BY seq DESC LIMIT 1');
+  async function rank(text,where,args,requestedSnapshot) {
+    for(;;){
+      const current=latestEmbedding.get(model)?.seq||0;
+      const snapshot=requestedSnapshot===null?current:Math.min(current,Math.max(0,Math.trunc(Number(requestedSnapshot))||0));
+      if(!snapshot)return {ids:[],snapshot};
+      const startedAt=revision;
+      const key=JSON.stringify([text,where,args,snapshot]);
+      let ranking=rankings.get(key);
+      if(ranking)rankings.delete(key);
+      else ranking=embed({text}).then(vector=>rankInWorker({model,where,args,snapshot,vector}));
+      rankings.set(key,ranking);
+      if(rankings.size>12)rankings.delete(rankings.keys().next().value);
+      let ids;
+      try{ids=await ranking;}
+      catch(error){
+        if(rankings.get(key)===ranking)rankings.delete(key);
+        throw error;
+      }
+      if(startedAt===revision)return {ids,snapshot};
+    }
   }
   return {
     index, rank,
+    invalidate(){revision++;rankings.clear();},
     status: () => ({...summary.get(model), configured: configured(), indexing, skipped, error}),
     retry() {
       if (!indexing) { cursor = 0; error = ''; skipped = 0; stopped = false; void index(); }

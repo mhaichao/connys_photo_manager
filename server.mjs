@@ -8,27 +8,34 @@ import {fileURLToPath} from 'node:url';
 import {execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {pipeline} from 'node:stream/promises';
-import {randomUUID} from 'node:crypto';
+import {Readable} from 'node:stream';
+import {createHash,randomUUID} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
 import {root,inbox,photos,bin,cache,video,supported,walk} from './paths.mjs';
+import {assertLocalLibrary} from './library-location.mjs';
 import {semanticSearch} from './semantic-search.mjs';
 const exec=promisify(execFile);
 const publicDir=fileURLToPath(new URL('./public/',import.meta.url));
+await assertLocalLibrary(root);
 await Promise.all([inbox,photos,cache].map(dir=>fs.mkdir(dir,{recursive:true})));
-const db=new DatabaseSync(path.join(root,'catalog.sqlite'));
+const catalog=path.join(root,'catalog.sqlite');
+const db=new DatabaseSync(catalog);
 db.exec(`PRAGMA journal_mode=WAL; PRAGMA foreign_keys=ON;
 CREATE TABLE IF NOT EXISTS media(id INTEGER PRIMARY KEY,rel TEXT UNIQUE,source TEXT,date TEXT,make TEXT,model TEXT,w INTEGER,h INTEGER,aperture TEXT,exposure TEXT,iso TEXT,focal TEXT,bytes INTEGER,video INTEGER);
 CREATE INDEX IF NOT EXISTS dates ON media(date,id);
 CREATE TABLE IF NOT EXISTS collections(id INTEGER PRIMARY KEY,name TEXT UNIQUE COLLATE NOCASE);
 CREATE TABLE IF NOT EXISTS stars(collection INTEGER REFERENCES collections(id),media INTEGER REFERENCES media(id),PRIMARY KEY(collection,media));
 CREATE TABLE IF NOT EXISTS library_info(key TEXT PRIMARY KEY,value TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS inbox_issues(id INTEGER PRIMARY KEY,file TEXT NOT NULL,message TEXT NOT NULL);
 INSERT OR IGNORE INTO collections(id,name) VALUES(1,'My selects');`);
 const all=(sql,...args)=>db.prepare(sql).all(...args);
 const get=(sql,...args)=>db.prepare(sql).get(...args);
 const run=(sql,...args)=>db.prepare(sql).run(...args);
-if(!all('PRAGMA table_info(media)').some(column=>column.name==='bin_state')){
+const mediaColumns=new Set(all('PRAGMA table_info(media)').map(column=>column.name));
+if(!mediaColumns.has('bin_state')){
   db.exec('ALTER TABLE media ADD COLUMN bin_state TEXT');
 }
+if(!mediaColumns.has('import_hash'))db.exec('ALTER TABLE media ADD COLUMN import_hash TEXT');
 db.exec(`CREATE INDEX IF NOT EXISTS binned_media ON media(bin_state,id) WHERE bin_state IS NOT NULL;
 INSERT OR IGNORE INTO library_info SELECT 'last_media_id', coalesce(max(id),0) FROM media;`);
 const activePhoto='video=0 AND source IS NULL AND bin_state IS NULL';
@@ -37,14 +44,44 @@ const namespace=get("SELECT value FROM library_info WHERE key='preview_namespace
 const localCache=process.env.LOCALAPPDATA || process.env.XDG_CACHE_HOME || path.join(os.homedir(),'.cache');
 const previewDir=path.join(localCache,'ConnysPhotoManager','previews',namespace);
 await fs.mkdir(previewDir,{recursive:true});
-const search=semanticSearch(db,preview);
+const search=semanticSearch(db,preview,catalog);
 const exists=file=>fs.stat(file).catch(()=>null);
-let processing=false,lastError='',lastScan='';
+let issueCount=get('SELECT count(*) n FROM inbox_issues').n;
+const previousIssue=get('SELECT file,message FROM inbox_issues ORDER BY id DESC LIMIT 1');
+const issueText=({file,message})=>file?file+': '+message:message;
+let processing=false,lastError=previousIssue?issueText(previousIssue):'',lastScan='';
 let inboxProgress=null;
-const inboxStatus=()=>({processing,lastError,lastScan,inboxProgress});
+const inboxStatus=()=>({processing,lastError,lastScan,inboxProgress,issueCount});
+function dateValid(date){
+  if(!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/.test(date)||date.startsWith('0000'))return false;
+  const parsed=new Date(date+'Z');
+  return !Number.isNaN(parsed.getTime())&&parsed.toISOString().slice(0,19)===date;
+}
 function fallbackDate(file,stat){
-  const m=path.basename(file).match(/(20\d\d)[-_]?(\d\d)[-_]?(\d\d)[T_ -]?(\d\d)?(\d\d)?(\d\d)?/);
-  return m ? m[1]+'-'+m[2]+'-'+m[3]+'T'+(m[4]||'00')+':'+(m[5]||'00')+':'+(m[6]||'00') : stat.mtime.toISOString().slice(0,19);
+  const dates=path.basename(file,path.extname(file)).matchAll(/(?<!\d)(\d{4})[-_]?(\d\d)[-_]?(\d\d)(?:[T_ -]?(\d\d)(\d\d)?(\d\d)?\d*)?(?!\d)/g);
+  for(const [,year,month,day,hour='00',minute='00',second='00'] of dates){
+    const date=`${year}-${month}-${day}T${hour}:${minute}:${second}`;
+    if(dateValid(date))return date;
+  }
+  return stat.mtime.toISOString().slice(0,19);
+}
+const sameStat=(a,b)=>a.dev===b.dev&&a.ino===b.ino&&a.size===b.size&&a.mtimeMs===b.mtimeMs;
+async function originalStat(file){
+  try{
+    const stat=await fs.lstat(file);
+    if(!stat.isFile())throw Error('Expected a regular file: '+file);
+    return stat;
+  }catch(error){if(error.code==='ENOENT')return null;throw error;}
+}
+async function fingerprint(file,expected){
+  const before=await originalStat(file);
+  if(!before)throw Error('File is missing: '+file);
+  if(expected&&!sameStat(expected,before))throw Error('File changed. Process the inbox again when copying finishes.');
+  const hash=createHash('sha256');
+  for await(const chunk of createReadStream(file))hash.update(chunk);
+  const after=await originalStat(file);
+  if(!after||!sameStat(before,after))throw Error('File changed while it was being read.');
+  return {stat:after,hash:hash.digest('hex')};
 }
 async function importFile(file,stat){
   const isVideo=video.test(file);
@@ -52,60 +89,118 @@ async function importFile(file,stat){
   if(isVideo){
     const {stdout}=await exec('ffprobe',['-v','error','-show_entries','format_tags=creation_time:stream_tags=creation_time','-of','json',file]);
     const meta=JSON.parse(stdout);
-    date=(meta.format?.tags?.creation_time||meta.streams?.find(s=>s.tags?.creation_time)?.tags.creation_time||'').slice(0,19);
+    date=[meta.format?.tags?.creation_time,...(meta.streams||[]).map(s=>s.tags?.creation_time)]
+      .map(value=>(value||'').slice(0,19)).find(dateValid)||'';
   } else {
     const fmt='%w|%h|%[EXIF:Make]|%[EXIF:Model]|%[EXIF:DateTimeOriginal]|%[EXIF:FNumber]|%[EXIF:ExposureTime]|%[EXIF:PhotographicSensitivity]|%[EXIF:FocalLength]';
     const {stdout}=await exec('magick',['identify','-quiet','-ping','-format',fmt,file+'[0]']);
     [w,h,make,model,date,aperture,exposure,iso,focal]=stdout.trim().split('|');
-    date=date.replace(/^(\d{4}):(\d\d):(\d\d) /,'$1-$2-$3T');
+    date=(date||'').replace(/^(\d{4}):(\d\d):(\d\d) /,'$1-$2-$3T');
   }
-  if(!/^\d{4}-\d{2}-\d{2}T/.test(date)) date=fallbackDate(file,stat);
+  if(!dateValid(date))date=fallbackDate(file,stat);
+  const verified=await fingerprint(file,stat);
   const dir=path.join(date.slice(0,4),date.slice(5,7));
-  await fs.mkdir(path.join(photos,dir),{recursive:true});
   const name=path.parse(file);
   let rel=path.join(dir,name.base);
-  for(let n=2;get('SELECT id FROM media WHERE rel=?',rel)||await exists(path.join(photos,rel));n++)
+  for(let n=2;get('SELECT id FROM media WHERE rel=?',rel)||await filePresent(path.join(photos,rel));n++)
     rel=path.join(dir,name.name+' ('+n+')'+name.ext);
   const {id}=get("UPDATE library_info SET value=CAST(value AS INTEGER)+1 WHERE key='last_media_id' RETURNING CAST(value AS INTEGER) id");
-  run('INSERT INTO media(id,rel,source,date,make,model,w,h,aperture,exposure,iso,focal,bytes,video) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)',id,rel,file,date,make,model,Number(w),Number(h),aperture,exposure,iso,focal,stat.size,+isVideo);
-  await finishMove({id,source:file,rel});
+  run('INSERT INTO media(id,rel,source,date,make,model,w,h,aperture,exposure,iso,focal,bytes,video,import_hash) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)',id,rel,file,date,make,model,Number(w),Number(h),aperture,exposure,iso,focal,stat.size,+isVideo,verified.hash);
+  await finishMove({id,source:file,rel,bytes:stat.size,import_hash:verified.hash},verified);
 }
-async function finishMove(row){
+const linkFallback=new Set(['EXDEV','ENOSYS','ENOTSUP','EOPNOTSUPP','EPERM','EACCES','EMLINK']);
+async function finishMove(row,verified){
   const dest=path.join(photos,row.rel);
-  if(!await exists(dest)) await fs.rename(row.source,dest);
-  run('UPDATE media SET source=NULL WHERE id=?',row.id);
-  warmPreviews(row.id);
+  const sourceStat=await originalStat(row.source);
+  const destStat=await originalStat(dest);
+  if(!sourceStat&&!destStat)throw Error('Both the inbox file and its pending destination are missing.');
+  if(!sourceStat&&!row.import_hash)throw Error('Cannot verify the destination of this older import because the inbox file is missing.');
+  if(sourceStat){
+    if(row.bytes!==null&&sourceStat.size!==row.bytes)throw Error('The inbox file size changed after the import began.');
+    verified??=await fingerprint(row.source,sourceStat);
+    if(!sameStat(sourceStat,verified.stat)||(row.import_hash&&verified.hash!==row.import_hash)){
+      throw Error('The inbox file changed after the import began.');
+    }
+    if(!row.import_hash){
+      row.import_hash=verified.hash;
+      run('UPDATE media SET import_hash=? WHERE id=?',row.import_hash,row.id);
+    }
+  }
+  let linked=false;
+  if(!destStat){
+    await fs.mkdir(path.dirname(dest),{recursive:true});
+    try{
+      await fs.link(row.source,dest);
+      linked=true;
+    }catch(error){
+      if(error.code!=='EEXIST'){
+        if(!linkFallback.has(error.code))throw error;
+        let copied=false;
+        try{await fs.copyFile(row.source,dest,constants.COPYFILE_EXCL);copied=true;}
+        catch(copyError){if(copyError.code!=='EEXIST')throw copyError;}
+        if(copied)await fs.utimes(dest,sourceStat.atime,sourceStat.mtime).catch(error=>{
+          console.warn('Could not preserve the modification time for '+row.rel,error.message);
+        });
+      }
+    }
+  }
+  const target=linked?await originalStat(dest):null;
+  if(!(target?.ino&&sameStat(verified.stat,target))&&(await fingerprint(dest,destStat)).hash!==row.import_hash){
+    throw Error('Destination contains a different file: '+row.rel);
+  }
+  if(sourceStat){
+    const current=await originalStat(row.source);
+    if(!current||!sameStat(verified.stat,current))throw Error('The inbox file changed during the import.');
+    await fs.unlink(row.source);
+  }
+  run('UPDATE media SET source=NULL,import_hash=NULL WHERE id=?',row.id);
+  void warmPreviews(row.id);
   void search.index(row.id);
+}
+function recordIssue(file,error){
+  const issue={file:file?path.relative(inbox,file):'',message:error.message};
+  run('INSERT INTO inbox_issues(file,message) VALUES(?,?)',issue.file,issue.message);
+  issueCount++;
+  lastError=issueText(issue);
+  console.error(lastError);
 }
 async function scan(){
   if(processing) return;
   processing=true;
   inboxProgress={total:null,processed:0,imported:0};
   try {
+    run('DELETE FROM inbox_issues');
+    issueCount=0;
     lastError='';
-    for(const row of all('SELECT id,source,rel FROM media WHERE source IS NOT NULL')) await finishMove(row);
+    const unfinished=all('SELECT id,source,rel,bytes,import_hash FROM media WHERE source IS NOT NULL ORDER BY id');
+    const pendingSources=new Set(unfinished.map(row=>row.source));
     const candidates=[];
-    for await(const file of walk(inbox)){
-      if(!supported.test(file)&&!video.test(file)) continue;
-      const stat=await exists(file);
-      if(stat) candidates.push({file,stat});
+    for await(const file of walk(inbox,recordIssue)){
+      if(pendingSources.has(file)||(!supported.test(file)&&!video.test(file)))continue;
+      try{
+        const stat=await originalStat(file);
+        if(!stat)throw Error('File disappeared during the scan.');
+        candidates.push({file,stat});
+      }catch(error){recordIssue(file,error);}
     }
-    inboxProgress.total=candidates.length;
+    inboxProgress.total=unfinished.length+candidates.length;
+    for(const row of unfinished){
+      try{await finishMove(row);inboxProgress.imported++;}
+      catch(error){recordIssue(row.source,error);}
+      finally{inboxProgress.processed++;}
+    }
     if(candidates.length) await delay(2500);
     for(const {file,stat} of candidates){
       try{
         const current=await fs.stat(file);
-        if(stat.size!==current.size || stat.mtimeMs!==current.mtimeMs){
-          lastError=path.basename(file)+' changed during the scan. Process the inbox again when copying finishes.';
-          continue;
-        }
+        if(!sameStat(stat,current))throw Error('File changed during the scan. Process the inbox again when copying finishes.');
         await importFile(file,current);
         inboxProgress.imported++;
-      }catch(e){lastError=path.basename(file)+': '+e.message;console.error(lastError);}
+      }catch(error){recordIssue(file,error);}
       finally{inboxProgress.processed++;}
     }
     lastScan=new Date().toISOString();
-  }catch(e){lastError=e.message;console.error(e);}
+  }catch(error){recordIssue('',error);}
   finally{processing=false;}
 }
 const pending=new Map(),queue=[];
@@ -187,7 +282,10 @@ function criteria(q){
 }
 let changingBin=false,buildingExports=0;
 const binCount=()=>get('SELECT COUNT(*) n FROM media WHERE bin_state IS NOT NULL').n;
-const setBinState=(id,state)=>run('UPDATE media SET bin_state=? WHERE id=?',state,id);
+const setBinState=(id,state)=>{
+  run('UPDATE media SET bin_state=? WHERE id=?',state,id);
+  search.invalidate();
+};
 async function filePresent(file){
   try{await fs.lstat(file);return true;}
   catch(error){if(error.code==='ENOENT')return false;throw error;}
@@ -261,7 +359,7 @@ async function serve(req,res){
     const rows=all('SELECT id,name,(SELECT COUNT(*) FROM stars JOIN media ON media.id=stars.media WHERE collection=c.id AND '+activePhoto+') AS count FROM collections c ORDER BY id');
     const count=get('SELECT COUNT(*) n FROM media WHERE '+activePhoto).n;
     const cameras=all("SELECT DISTINCT coalesce(make,'') AS make,coalesce(model,'') AS model FROM media WHERE "+activePhoto+" AND (make<>'' OR model<>'') ORDER BY make,model");
-    return json(res,{collections:rows,count,binCount:binCount(),search:search.status(),cameras,previewNamespace:namespace,videos:get('SELECT COUNT(*) n FROM media WHERE video=1 AND source IS NULL').n,months:all('SELECT DISTINCT substr(date,1,7) val FROM media WHERE '+activePhoto+' ORDER BY val DESC').map(x=>x.val),makes:all("SELECT DISTINCT make FROM media WHERE "+activePhoto+" AND make<>'' ORDER BY make").map(x=>x.make),models:all("SELECT DISTINCT model FROM media WHERE "+activePhoto+" AND model<>'' ORDER BY model").map(x=>x.model),...inboxStatus(),inbox,folder:photos});
+    return json(res,{collections:rows,count,binCount:binCount(),search:search.status(),cameras,previewNamespace:namespace,videos:get('SELECT COUNT(*) n FROM media WHERE video=1 AND source IS NULL').n,months:all('SELECT DISTINCT substr(date,1,7) val FROM media WHERE '+activePhoto+' ORDER BY val DESC').map(x=>x.val),makes:all("SELECT DISTINCT make FROM media WHERE "+activePhoto+" AND make<>'' ORDER BY make").map(x=>x.make),models:all("SELECT DISTINCT model FROM media WHERE "+activePhoto+" AND model<>'' ORDER BY model").map(x=>x.model),...inboxStatus(),inbox,folder:photos,catalog});
   }
   if(p==='/api/bin' && req.method==='GET'){
     const total=binCount();
@@ -343,9 +441,15 @@ async function serve(req,res){
   if(p==='/api/star' && req.method==='POST'){
     const {collection,id,starred}=await body(req);
     if(!get('SELECT id FROM collections WHERE id=?',collection)||!get('SELECT id FROM media WHERE id=? AND '+activePhoto,id))return json(res,{error:'Photo or collection unavailable'},404);
-    if(starred)run('INSERT OR IGNORE INTO stars VALUES(?,?)',collection,id);
-    else run('DELETE FROM stars WHERE collection=? AND media=?',collection,id);
+    const result=starred?run('INSERT OR IGNORE INTO stars VALUES(?,?)',collection,id):run('DELETE FROM stars WHERE collection=? AND media=?',collection,id);
+    if(result.changes)search.invalidate();
     return json(res,{ok:true});
+  }
+  if(p==='/api/inbox/issues' && req.method==='GET'){
+    const issues=all('SELECT file,message FROM inbox_issues ORDER BY id');
+    res.writeHead(200,{'Content-Type':'text/plain; charset=utf-8','Cache-Control':'no-store'});
+    await pipeline(Readable.from(issues.map(issue=>issueText(issue)+'\n\n')),res);
+    return;
   }
   if(p==='/api/inbox/process' && req.method==='POST'){
     void scan();
@@ -426,7 +530,7 @@ server.once('error',async error=>{
       const response=await fetch(address+'/api/state',{signal:AbortSignal.timeout(2500),redirect:'error'});
       if(response.ok){
         const state=await response.json();
-        if(state.folder===photos && state.inbox===inbox && Array.isArray(state.collections)){
+        if(state.folder===photos && state.inbox===inbox && (!state.catalog||state.catalog===catalog) && Array.isArray(state.collections)){
           console.log('Conny’s Photo Manager is already running. Open '+address);
           return;
         }
