@@ -67,9 +67,7 @@ async function refresh(){
  if(params.camera&&!cameras.some(([,value])=>value===params.camera))cameras.push([JSON.parse(params.camera).filter(Boolean).join(' '),params.camera]);
  opts($('camera'),[['All cameras',''],...cameras],params.camera);
  updateDateFilters();
- $('status').textContent=state.lastError?'Import needs attention':state.processing?'Organizing media…':'Library online';
  renderImportStatus();
- $('status').title=state.lastError||state.folder;
  $('export').href='/api/export?id='+viewCol;
  $('export').hidden=!state.collections.find(c=>c.id===viewCol)?.count;
 }
@@ -364,15 +362,45 @@ $('newCol').onclick=()=>{show('<h2>New collection</h2><form id="newForm"><label 
  $('newForm').onsubmit=async e=>{e.preventDefault();try{const {id}=await post('collections',{name:$('name').value});active=viewCol=id;localStorage.active=id;dialog.close();await refresh();await reset(collections?null:localStorage.lastPhoto);toast('Collection created');}catch(err){$('error').textContent=err.message;}};};
 let uploading=false,starting=false;
 function renderImportStatus(){
+ const {processing,lastError,lastScan,inboxProgress}=state;
+ const running=starting||processing;
+ const total=inboxProgress?.total;
+ const processed=inboxProgress?.processed;
+ const hasTotal=processing&&total>0;
+ const count=hasTotal?processed.toLocaleString()+' of '+total.toLocaleString()+' files processed':'';
+ $('status').textContent=hasTotal?'Organizing media · '+count:running?'Checking inbox…':lastError?'Import needs attention':'Library online';
+ $('status').title=lastError||state.folder;
+
  const button=$('processInbox');
  if(!button)return;
- button.disabled=starting||uploading||state.processing;
+ button.disabled=running||uploading;
  $('choose').disabled=uploading;
- $('importStatus').textContent=state.processing?'Processing inbox in the background…':state.lastError||(
-   state.lastScan?'Last inbox run finished at '+new Date(state.lastScan).toLocaleTimeString()+'.':'');
+ const progress=$('inboxProgress');
+ progress.hidden=!running;
+ if(hasTotal){
+   progress.max=total;
+   progress.value=processed;
+ }else{
+   progress.removeAttribute('value');
+ }
+ let message='';
+ if(running){
+   message=count||'Checking inbox…';
+ }else if(total===0){
+   message='No supported files found in the inbox.';
+ }else if(total>0){
+   const {imported}=inboxProgress;
+   const remaining=processed-imported;
+   message=imported.toLocaleString()+(imported===1?' file imported.':' files imported.');
+   if(remaining)message+=' '+remaining.toLocaleString()+(remaining===1?' file could not be imported.':' files could not be imported.');
+ }
+ if(!running&&lastError)message=[message,lastError].filter(Boolean).join(' ');
+ if(!running&&!lastError&&lastScan)message+=' Finished at '+new Date(lastScan).toLocaleTimeString()+'.';
+ const status=$('importStatus');
+ if(status.textContent!==message)status.textContent=message;
 }
 $('openImport').onclick=()=>{
- show('<h2>Import media</h2><p>Add files here or copy them into the inbox folder. Select Process inbox when you’re ready to organize them.</p><label>Inbox folder</label><code id="inboxPath"></code><label>Organized originals</label><code id="folderPath"></code><p id="importStatus" role="status"></p><input type="file" id="upload" accept="image/*,video/*" multiple hidden><button id="choose">Add files to inbox</button> <button id="processInbox" class="primary">Process inbox</button>');
+ show('<h2>Import media</h2><p>Add files here or copy them into the inbox folder. Select Process inbox when you’re ready to organize them.</p><label>Inbox folder</label><code id="inboxPath"></code><label>Organized originals</label><code id="folderPath"></code><p id="importStatus" role="status"></p><progress id="inboxProgress" aria-label="Inbox processing progress" hidden></progress><input type="file" id="upload" accept="image/*,video/*" multiple hidden><button id="choose">Add files to inbox</button> <button id="processInbox" class="primary">Process inbox</button>');
  $('inboxPath').textContent=state.inbox;
  $('folderPath').textContent=state.folder;
  renderImportStatus();
@@ -380,11 +408,7 @@ $('openImport').onclick=()=>{
    starting=true;
    renderImportStatus();
    try{
-     await post('inbox/process');
-     state.processing=true;
-     $('status').textContent='Organizing media…';
-     dialog.close();
-     toast('Processing inbox in the background');
+     Object.assign(state,await post('inbox/process'));
    }finally{starting=false;renderImportStatus();}
  });
  $('choose').onclick=()=>$('upload').click();
@@ -481,9 +505,16 @@ $('aboutNav').onclick=()=>aboutDialog.showModal();
 aboutDialog.addEventListener('click',e=>{if(e.target===aboutDialog)aboutDialog.close();});
 dialog.addEventListener('click',e=>{if(e.target===dialog)dialog.close();});
 await safe(async()=>{await refresh();await reset(localStorage.lastPhoto||'sample');})();
+let lastPoll=Date.now();
+let polling=false;
 setInterval(safe(async()=>{
+ if(polling||starting||(!state.processing&&Date.now()-lastPoll<6500))return;
+ polling=true;
+ lastPoll=Date.now();
  const old=state.count,oldBinCount=state.binCount;
- await refresh();
- const firstMatches=params.query&&!total&&snapshot!==null&&state.search.snapshot>snapshot;
- if(!movingToBin&&!binBusy&&((!params.query&&old!==state.count)||oldBinCount!==state.binCount||firstMatches))await reset(items.get(pos)?.id);
-}),6500);
+ try{
+   await refresh();
+   const firstMatches=params.query&&!total&&snapshot!==null&&state.search.snapshot>snapshot;
+   if(!movingToBin&&!binBusy&&((!params.query&&old!==state.count)||oldBinCount!==state.binCount||firstMatches))await reset(items.get(pos)?.id);
+ }finally{polling=false;}
+}),1000);

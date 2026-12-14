@@ -40,6 +40,8 @@ await fs.mkdir(previewDir,{recursive:true});
 const search=semanticSearch(db,preview);
 const exists=file=>fs.stat(file).catch(()=>null);
 let processing=false,lastError='',lastScan='';
+let inboxProgress=null;
+const inboxStatus=()=>({processing,lastError,lastScan,inboxProgress});
 function fallbackDate(file,stat){
   const m=path.basename(file).match(/(20\d\d)[-_]?(\d\d)[-_]?(\d\d)[T_ -]?(\d\d)?(\d\d)?(\d\d)?/);
   return m ? m[1]+'-'+m[2]+'-'+m[3]+'T'+(m[4]||'00')+':'+(m[5]||'00')+':'+(m[6]||'00') : stat.mtime.toISOString().slice(0,19);
@@ -78,6 +80,7 @@ async function finishMove(row){
 async function scan(){
   if(processing) return;
   processing=true;
+  inboxProgress={total:null,processed:0,imported:0};
   try {
     lastError='';
     for(const row of all('SELECT id,source,rel FROM media WHERE source IS NOT NULL')) await finishMove(row);
@@ -87,6 +90,7 @@ async function scan(){
       const stat=await exists(file);
       if(stat) candidates.push({file,stat});
     }
+    inboxProgress.total=candidates.length;
     if(candidates.length) await delay(2500);
     for(const {file,stat} of candidates){
       try{
@@ -96,7 +100,9 @@ async function scan(){
           continue;
         }
         await importFile(file,current);
+        inboxProgress.imported++;
       }catch(e){lastError=path.basename(file)+': '+e.message;console.error(lastError);}
+      finally{inboxProgress.processed++;}
     }
     lastScan=new Date().toISOString();
   }catch(e){lastError=e.message;console.error(e);}
@@ -255,7 +261,7 @@ async function serve(req,res){
     const rows=all('SELECT id,name,(SELECT COUNT(*) FROM stars JOIN media ON media.id=stars.media WHERE collection=c.id AND '+activePhoto+') AS count FROM collections c ORDER BY id');
     const count=get('SELECT COUNT(*) n FROM media WHERE '+activePhoto).n;
     const cameras=all("SELECT DISTINCT coalesce(make,'') AS make,coalesce(model,'') AS model FROM media WHERE "+activePhoto+" AND (make<>'' OR model<>'') ORDER BY make,model");
-    return json(res,{collections:rows,count,binCount:binCount(),search:search.status(),cameras,previewNamespace:namespace,videos:get('SELECT COUNT(*) n FROM media WHERE video=1 AND source IS NULL').n,months:all('SELECT DISTINCT substr(date,1,7) val FROM media WHERE '+activePhoto+' ORDER BY val DESC').map(x=>x.val),makes:all("SELECT DISTINCT make FROM media WHERE "+activePhoto+" AND make<>'' ORDER BY make").map(x=>x.make),models:all("SELECT DISTINCT model FROM media WHERE "+activePhoto+" AND model<>'' ORDER BY model").map(x=>x.model),processing,lastError,lastScan,inbox,folder:photos});
+    return json(res,{collections:rows,count,binCount:binCount(),search:search.status(),cameras,previewNamespace:namespace,videos:get('SELECT COUNT(*) n FROM media WHERE video=1 AND source IS NULL').n,months:all('SELECT DISTINCT substr(date,1,7) val FROM media WHERE '+activePhoto+' ORDER BY val DESC').map(x=>x.val),makes:all("SELECT DISTINCT make FROM media WHERE "+activePhoto+" AND make<>'' ORDER BY make").map(x=>x.make),models:all("SELECT DISTINCT model FROM media WHERE "+activePhoto+" AND model<>'' ORDER BY model").map(x=>x.model),...inboxStatus(),inbox,folder:photos});
   }
   if(p==='/api/bin' && req.method==='GET'){
     const total=binCount();
@@ -343,7 +349,7 @@ async function serve(req,res){
   }
   if(p==='/api/inbox/process' && req.method==='POST'){
     void scan();
-    return json(res,{processing:true},202);
+    return json(res,inboxStatus(),202);
   }
   if(p==='/api/upload' && req.method==='POST'){
     const name=q.get('name')||'';
