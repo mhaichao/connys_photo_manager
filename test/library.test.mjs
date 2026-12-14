@@ -45,6 +45,7 @@ test('a split library keeps its catalog and survives failed and interrupted impo
   const media=path.join(scratch,'media');
   const inbox=path.join(media,'Inbox');
   const originals=path.join(media,'Photos');
+  const duplicates=path.join(media,'Duplicates');
   const listener=createServer().listen(0,'127.0.0.1');
   await once(listener,'listening');
   const {port}=listener.address();
@@ -84,7 +85,8 @@ test('a split library keeps its catalog and survives failed and interrupted impo
   const copy=destination=>fs.copyFile(sample,destination);
   await copy(path.join(inbox,'1998-07-22 family.jpg'));
   const invalid=path.join(inbox,'2024-02-31 invalid.jpg');
-  await copy(invalid);
+  const olderPhoto=Buffer.concat([photo,Buffer.from('date fallback fixture')]);
+  await fs.writeFile(invalid,olderPhoto);
   const mtime=new Date('2003-04-05T06:07:08Z');
   await fs.utimes(invalid,mtime,mtime);
   assert.equal((await processInbox()).inboxProgress.imported,2);
@@ -97,12 +99,14 @@ test('a split library keeps its catalog and survives failed and interrupted impo
   const legacy=new DatabaseSync(catalog);
   try{
     legacy.exec(`ALTER TABLE media DROP COLUMN import_hash; DROP TABLE inbox_issues;
+      DROP INDEX media_fingerprints; ALTER TABLE media DROP COLUMN content_hash;
       DROP TRIGGER preserve_embedding_sequence; DELETE FROM library_info WHERE key='embedding_sequence';`);
   }finally{legacy.close();}
 
   const marker=path.join(scratch,'copied');
   const preload=path.join(scratch,'preload.mjs');
   const interrupted=path.join(inbox,'2005-02-28 interrupted.jpg');
+  const interruptedPhoto=Buffer.concat([photo,Buffer.from('interrupted fixture')]);
   await fs.writeFile(preload,`import fs from 'node:fs/promises';
     const link=fs.link, unlink=fs.unlink;
     fs.link=(source,dest)=>{
@@ -114,15 +118,15 @@ test('a split library keeps its catalog and survives failed and interrupted impo
       await fs.writeFile(${JSON.stringify(marker)},'copied');
       await new Promise(()=>{});
     };`);
-  await copy(interrupted);
+  await fs.writeFile(interrupted,interruptedPhoto);
   await start(preload);
   assert.deepEqual((await api('photos?collection=1')).rows.map(row=>row.id),[initial[0].id]);
   await api('inbox/process',{});
   await until(()=>fs.stat(marker).catch(()=>null));
   assert.equal((await api('state')).count,2);
   await stop();
-  assert.deepEqual(await fs.readFile(interrupted),photo);
-  assert.deepEqual(await fs.readFile(path.join(originals,'2005','02','2005-02-28 interrupted.jpg')),photo);
+  assert.deepEqual(await fs.readFile(interrupted),interruptedPhoto);
+  assert.deepEqual(await fs.readFile(path.join(originals,'2005','02','2005-02-28 interrupted.jpg')),interruptedPhoto);
   await start();
   assert.equal((await processInbox()).inboxProgress.imported,1);
   assert.equal((await api('state')).count,3);
@@ -150,12 +154,12 @@ test('a split library keeps its catalog and survives failed and interrupted impo
   await copy(target('removed.jpg'));
   await copy(path.join(inbox,'legacy.jpg'));
   await copy(target('ambiguous.jpg'));
-  await copy(path.join(inbox,'2004-02-29 ready.jpg'));
+  await fs.writeFile(path.join(inbox,'2004-02-29 ready.jpg'),Buffer.concat([photo,Buffer.from('ready fixture')]));
   await fs.writeFile(path.join(inbox,'corrupt.jpg'),'broken jpeg');
   await start();
   const scanned=await processInbox();
   assert.equal(scanned.count,7);
-  assert.deepEqual(scanned.inboxProgress,{total:8,processed:8,imported:4});
+  assert.deepEqual(scanned.inboxProgress,{total:8,processed:8,imported:4,duplicates:0});
   assert.equal(scanned.issueCount,4);
   assert.deepEqual(await fs.readFile(target('conflict.jpg')),unrelated);
   assert.deepEqual(await fs.readFile(path.join(inbox,'conflict.jpg')),photo);
@@ -168,6 +172,32 @@ test('a split library keeps its catalog and survives failed and interrupted impo
   assert.equal((await start()).issueCount,4);
   const report=await (await request('inbox/issues')).text();
   for(const name of ['missing.jpg','conflict.jpg','ambiguous.jpg','corrupt.jpg'])assert(report.includes(name));
+
+  const folder=path.join(inbox,'Family');
+  await fs.mkdir(folder);
+  const renamed=path.join(folder,'Renamed.jpg');
+  const sameName=path.join(folder,'1998-07-22 family.jpg');
+  const newPhoto=Buffer.concat([photo,Buffer.from('new fixture'.padEnd(olderPhoto.length-photo.length))]);
+  await fs.writeFile(renamed,olderPhoto);
+  await fs.writeFile(sameName,newPhoto);
+  const firstPass=await processInbox();
+  assert.equal(firstPass.duplicatesFolder,duplicates);
+  assert.equal(firstPass.inboxProgress.duplicates,1);
+  assert.equal(firstPass.inboxProgress.imported,1);
+  assert.deepEqual(await fs.readdir(folder),[]);
+  assert.deepEqual(await fs.readFile(path.join(duplicates,'Renamed.jpg')),olderPhoto);
+  assert.deepEqual(await fs.readFile(path.join(originals,'1998','07','1998-07-22 family (2).jpg')),newPhoto);
+
+  await stop();
+  await start();
+  await fs.writeFile(renamed,olderPhoto);
+  await fs.writeFile(sameName,newPhoto);
+  const repeated=await processInbox();
+  assert.equal(repeated.inboxProgress.duplicates,2);
+  assert.equal(repeated.inboxProgress.imported,0);
+  assert.equal(repeated.count,firstPass.count);
+  assert.deepEqual(await fs.readdir(folder),[]);
+  assert.deepEqual((await fs.readdir(duplicates)).sort(),['1998-07-22 family.jpg','Renamed.jpg']);
 });
 
 test('the ranking worker honors filters, snapshots and compatible vectors',async t=>{

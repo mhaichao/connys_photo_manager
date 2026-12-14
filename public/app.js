@@ -398,6 +398,9 @@ function renderImportStatus(){
  const issues=$('importIssues');
  issues.hidden=!issueCount;
  if(issueCount)issues.firstElementChild.textContent='View '+issueCount.toLocaleString()+(issueCount===1?' import issue':' import issues');
+ const duplicates=inboxProgress?.duplicates??0;
+ $('duplicateLocation').hidden=running||!duplicates;
+ $('duplicatePath').textContent=state.duplicatesFolder;
  const progress=$('inboxProgress');
  progress.hidden=!running;
  if(hasTotal){
@@ -413,8 +416,9 @@ function renderImportStatus(){
    message='No supported files found in the inbox.';
  }else if(total>0){
    const {imported}=inboxProgress;
-   const remaining=processed-imported;
+   const remaining=processed-imported-duplicates;
    message=imported.toLocaleString()+(imported===1?' file imported.':' files imported.');
+   if(duplicates)message+=' '+duplicates.toLocaleString()+(duplicates===1?' duplicate moved out of the inbox.':' duplicates moved out of the inbox.');
    if(remaining)message+=' '+remaining.toLocaleString()+(remaining===1?' file could not be imported.':' files could not be imported.');
  }
  if(!running&&lastError)message=[message,lastError].filter(Boolean).join(' ');
@@ -423,7 +427,7 @@ function renderImportStatus(){
  if(status.textContent!==message)status.textContent=message;
 }
 $('openImport').onclick=()=>{
- show('<h2>Import media</h2><p>Add files here or copy them into the inbox folder. Select Process inbox when you’re ready to organize them.</p><label>Inbox folder</label><code id="inboxPath"></code><label>Organized originals</label><code id="folderPath"></code><p id="importStatus" role="status"></p><p id="importIssues" hidden><a href="/api/inbox/issues" target="_blank" rel="noopener"></a></p><progress id="inboxProgress" aria-label="Inbox processing progress" hidden></progress><input type="file" id="upload" accept="image/*,video/*" multiple hidden><button id="choose">Add files to inbox</button> <button id="processInbox" class="primary">Process inbox</button>');
+ show('<h2>Import media</h2><p>Add files here or copy them into the inbox folder. Select Process inbox when you’re ready to organize them.</p><label>Inbox folder</label><code id="inboxPath"></code><label>Organized originals</label><code id="folderPath"></code><p id="importStatus" role="status"></p><div id="duplicateLocation" hidden><label>Duplicates folder</label><code id="duplicatePath"></code></div><p id="importIssues" hidden><a href="/api/inbox/issues" target="_blank" rel="noopener"></a></p><progress id="inboxProgress" aria-label="Inbox processing progress" hidden></progress><input type="file" id="upload" accept="image/*,video/*" multiple hidden><button id="choose">Add files to inbox</button> <button id="processInbox" class="primary">Process inbox</button>');
  $('inboxPath').textContent=state.inbox;
  $('folderPath').textContent=state.folder;
  renderImportStatus();

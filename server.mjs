@@ -11,7 +11,7 @@ import {pipeline} from 'node:stream/promises';
 import {Readable} from 'node:stream';
 import {createHash,randomUUID} from 'node:crypto';
 import {DatabaseSync} from 'node:sqlite';
-import {root,inbox,photos,bin,cache,video,supported,walk} from './paths.mjs';
+import {root,inbox,photos,duplicates,bin,cache,video,supported,walk} from './paths.mjs';
 import {assertLocalLibrary} from './library-location.mjs';
 import {semanticSearch} from './semantic-search.mjs';
 const exec=promisify(execFile);
@@ -36,7 +36,9 @@ if(!mediaColumns.has('bin_state')){
   db.exec('ALTER TABLE media ADD COLUMN bin_state TEXT');
 }
 if(!mediaColumns.has('import_hash'))db.exec('ALTER TABLE media ADD COLUMN import_hash TEXT');
+if(!mediaColumns.has('content_hash'))db.exec('ALTER TABLE media ADD COLUMN content_hash TEXT');
 db.exec(`CREATE INDEX IF NOT EXISTS binned_media ON media(bin_state,id) WHERE bin_state IS NOT NULL;
+CREATE INDEX IF NOT EXISTS media_fingerprints ON media(bytes,content_hash) WHERE source IS NULL;
 INSERT OR IGNORE INTO library_info SELECT 'last_media_id', coalesce(max(id),0) FROM media;`);
 const activePhoto='video=0 AND source IS NULL AND bin_state IS NULL';
 run("INSERT OR IGNORE INTO library_info VALUES('preview_namespace',?)",randomUUID());
@@ -51,7 +53,7 @@ const previousIssue=get('SELECT file,message FROM inbox_issues ORDER BY id DESC 
 const issueText=({file,message})=>file?file+': '+message:message;
 let processing=false,lastError=previousIssue?issueText(previousIssue):'',lastScan='';
 let inboxProgress=null;
-const inboxStatus=()=>({processing,lastError,lastScan,inboxProgress,issueCount});
+const inboxStatus=()=>({processing,lastError,lastScan,inboxProgress,issueCount,duplicatesFolder:duplicates});
 function dateValid(date){
   if(!/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}$/.test(date)||date.startsWith('0000'))return false;
   const parsed=new Date(date+'Z');
@@ -83,7 +85,40 @@ async function fingerprint(file,expected){
   if(!after||!sameStat(before,after))throw Error('File changed while it was being read.');
   return {stat:after,hash:hash.digest('hex')};
 }
-async function importFile(file,stat){
+async function hasDuplicate({stat,hash}){
+  const matches=all(`SELECT id,rel,bin_state,content_hash FROM media
+    WHERE source IS NULL AND (bin_state IS NULL OR bin_state='binned')
+    AND bytes=? AND (content_hash=? OR content_hash IS NULL)
+    ORDER BY content_hash DESC,id`,stat.size,hash);
+  for(const row of matches){
+    const file=row.bin_state?binPath(row):path.join(photos,row.rel);
+    const original=await fingerprint(file).catch(()=>null);
+    if(!original)continue;
+    if(original.hash!==row.content_hash){
+      run('UPDATE media SET bytes=?,content_hash=? WHERE id=?',original.stat.size,original.hash,row.id);
+    }
+    if(original.hash===hash)return true;
+  }
+  return false;
+}
+async function setAsideDuplicate(file,verified){
+  const name=path.parse(file);
+  let dest=path.join(duplicates,name.base);
+  for(let n=2;;n++){
+    const occupied=await fs.lstat(dest).catch(error=>{
+      if(error.code==='ENOENT')return null;
+      throw error;
+    });
+    if(!occupied || (occupied.isFile() && occupied.size===verified.stat.size &&
+      (await fingerprint(dest,occupied)).hash===verified.hash)){
+      await moveVerifiedFile(file,dest,occupied,verified,verified.hash);
+      return;
+    }
+    dest=path.join(duplicates,name.name+' ('+n+')'+name.ext);
+  }
+}
+async function importFile(file,verified){
+  const {stat}=verified;
   const isVideo=video.test(file);
   let w=0,h=0,make='',model='',date='',aperture='',exposure='',iso='',focal='';
   if(isVideo){
@@ -98,7 +133,6 @@ async function importFile(file,stat){
     date=(date||'').replace(/^(\d{4}):(\d\d):(\d\d) /,'$1-$2-$3T');
   }
   if(!dateValid(date))date=fallbackDate(file,stat);
-  const verified=await fingerprint(file,stat);
   const dir=path.join(date.slice(0,4),date.slice(5,7));
   const name=path.parse(file);
   let rel=path.join(dir,name.base);
@@ -126,36 +160,39 @@ async function finishMove(row,verified){
       run('UPDATE media SET import_hash=? WHERE id=?',row.import_hash,row.id);
     }
   }
+  await moveVerifiedFile(row.source,dest,destStat,sourceStat?verified:null,row.import_hash);
+  run('UPDATE media SET source=NULL,content_hash=import_hash,import_hash=NULL WHERE id=?',row.id);
+  void warmPreviews(row.id);
+  void search.index(row.id);
+}
+async function moveVerifiedFile(source,dest,destStat,verified,hash){
   let linked=false;
   if(!destStat){
     await fs.mkdir(path.dirname(dest),{recursive:true});
     try{
-      await fs.link(row.source,dest);
+      await fs.link(source,dest);
       linked=true;
     }catch(error){
       if(error.code!=='EEXIST'){
         if(!linkFallback.has(error.code))throw error;
         let copied=false;
-        try{await fs.copyFile(row.source,dest,constants.COPYFILE_EXCL);copied=true;}
+        try{await fs.copyFile(source,dest,constants.COPYFILE_EXCL);copied=true;}
         catch(copyError){if(copyError.code!=='EEXIST')throw copyError;}
-        if(copied)await fs.utimes(dest,sourceStat.atime,sourceStat.mtime).catch(error=>{
-          console.warn('Could not preserve the modification time for '+row.rel,error.message);
+        if(copied)await fs.utimes(dest,verified.stat.atime,verified.stat.mtime).catch(error=>{
+          console.warn('Could not preserve the modification time for '+dest,error.message);
         });
       }
     }
   }
   const target=linked?await originalStat(dest):null;
-  if(!(target?.ino&&sameStat(verified.stat,target))&&(await fingerprint(dest,destStat)).hash!==row.import_hash){
-    throw Error('Destination contains a different file: '+row.rel);
+  if(!(target?.ino&&sameStat(verified.stat,target))&&(await fingerprint(dest,destStat)).hash!==hash){
+    throw Error('Destination contains a different file: '+dest);
   }
-  if(sourceStat){
-    const current=await originalStat(row.source);
+  if(verified){
+    const current=await originalStat(source);
     if(!current||!sameStat(verified.stat,current))throw Error('The inbox file changed during the import.');
-    await fs.unlink(row.source);
+    await fs.unlink(source);
   }
-  run('UPDATE media SET source=NULL,import_hash=NULL WHERE id=?',row.id);
-  void warmPreviews(row.id);
-  void search.index(row.id);
 }
 function recordIssue(file,error){
   const issue={file:file?path.relative(inbox,file):'',message:error.message};
@@ -167,7 +204,7 @@ function recordIssue(file,error){
 async function scan(){
   if(processing) return;
   processing=true;
-  inboxProgress={total:null,processed:0,imported:0};
+  inboxProgress={total:null,processed:0,imported:0,duplicates:0};
   try {
     run('DELETE FROM inbox_issues');
     issueCount=0;
@@ -192,10 +229,14 @@ async function scan(){
     if(candidates.length) await delay(2500);
     for(const {file,stat} of candidates){
       try{
-        const current=await fs.stat(file);
-        if(!sameStat(stat,current))throw Error('File changed during the scan. Process the inbox again when copying finishes.');
-        await importFile(file,current);
-        inboxProgress.imported++;
+        const verified=await fingerprint(file,stat);
+        if(await hasDuplicate(verified)){
+          await setAsideDuplicate(file,verified);
+          inboxProgress.duplicates++;
+        }else{
+          await importFile(file,verified);
+          inboxProgress.imported++;
+        }
       }catch(error){recordIssue(file,error);}
       finally{inboxProgress.processed++;}
     }

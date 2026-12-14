@@ -67,6 +67,8 @@ To reopen an existing library from a share, stop every running copy of the app. 
 
 Drop files or folders into the library’s `Inbox`. Alternatively, use **Import media → Add files to inbox** to upload copies. When ready, select **Process inbox** in that dialog. The server runs one pass in the background while you browse, even if you close the tab. Files added after the pass collects its candidates wait for the next run. After checking that file size and modification time are stable, the organizer **moves** each supported file to `Photos/YYYY/MM/` within the library. Existing filenames receive a numeric suffix on collision. Copy very large files into a staging location first and move them into the inbox when complete.
 
+If a photo or video already exists byte for byte in the library, the organizer moves the incoming copy out of `Inbox` into `Duplicates`, beside `Inbox`. The import dialog shows how many copies were set aside and where to find them. Files with different contents import separately, even if the names match.
+
 The next pass retries interrupted imports alongside new files. The import dialog links to a report listing every issue from the latest pass. If an older interrupted import has only a destination file and its identity cannot be verified, it remains pending. Recover the inbox original from backup when available and process the inbox again.
 
 Photos use the embedded capture timestamp when present. Videos use the container or stream creation timestamp. Dated filenames and finally file modification times provide fallbacks. Videos are archived alongside photos and excluded from the viewer. Image support depends on the codecs available in ImageMagick.
