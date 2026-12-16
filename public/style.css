@@ -18,6 +18,33 @@
 .action.danger{color:#ffc0b7;border-color:#87534d;background:#432925}
 @media(max-width:450px){header{gap:8px}nav{gap:4px}.nav{gap:4px;padding-inline:2px}.brand span{display:none}.import{white-space:nowrap;padding-inline:5px}}
 .viewControls{display:flex;align-items:center;flex-wrap:wrap;gap:8px}
+.filterGroup .pick.is-filtered{
+ background:var(--lime);
+ border-color:var(--lime);
+ color:#1d2914;
+}
+.filterGroup .pick.is-filtered select{
+ color:inherit;
+ font-weight:650;
+ padding-inline-start:27px;
+}
+.filterGroup .pick.is-filtered::before{
+ content:"";
+ position:absolute;
+ inset-inline-start:10px;
+ width:5px;
+ height:9px;
+ border:solid currentColor;
+ border-width:0 2px 2px 0;
+ transform:translateY(-1px) rotate(45deg);
+ pointer-events:none;
+}
+#filterStatus{
+ color:var(--lime);
+ font-size:12px;
+ font-weight:600;
+}
+#filterStatus:empty{position:absolute}
 
 main{max-width:2040px}
 #photoBrowser{min-width:0}

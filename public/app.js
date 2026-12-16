@@ -20,6 +20,7 @@ let state={},active=Number(localStorage.active)||1,viewCol=active,collections=fa
 let snapshot=null;
 let collectionPreview;
 const params={query:'',camera:'',year:'',month:'',sort:localStorage.photoOrder==='oldest'?'oldest':'newest'};
+const filterIds=['camera','year','month'];
 $('sort').value=params.sort;
 const dialog=$('dialog');
 const binDialog=$('binDialog');
@@ -30,6 +31,17 @@ function toast(s){$('toast').textContent=s;$('toast').style.display='block';clea
 async function api(route,opts){const res=await fetch('/api/'+route,opts);const data=await res.json();if(!res.ok)throw Error(data.error);return data;}
 const post=(route,obj)=>api(route,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(obj)});
 function opts(el,rows,val){el.replaceChildren(...rows.map(([text,value])=>new Option(text,value)));el.value=val;}
+function renderFilterStatus(){
+ let count=0;
+ for(const id of filterIds){
+   const selected=Boolean(params[id]);
+   $(id).closest('.pick').classList.toggle('is-filtered',selected);
+   count+=Number(selected);
+ }
+ const status=$('filterStatus');
+ const label=count?count+(count===1?' filter active':' filters active'):'';
+ if(status.textContent!==label)status.textContent=label;
+}
 function updateDateFilters(){
  const dates=state.months.filter(date=>/^\d{4}-(0[1-9]|1[0-2])$/.test(date));
  const years=[...new Set(dates.map(date=>date.slice(0,4)))];
@@ -69,6 +81,7 @@ async function refresh(){
  if(params.camera&&!cameras.some(([,value])=>value===params.camera))cameras.push([JSON.parse(params.camera).filter(Boolean).join(' '),params.camera]);
  opts($('camera'),[['All cameras',''],...cameras],params.camera);
  updateDateFilters();
+ renderFilterStatus();
  renderImportStatus();
  $('export').href='/api/export?id='+viewCol;
  $('export').hidden=!state.collections.find(c=>c.id===viewCol)?.count;
@@ -465,17 +478,18 @@ $('sort').onchange=safe(async e=>{
  localStorage.photoOrder=params.sort;
  await reset();
 });
-for(const id of ['camera','year','month'])$(id).onchange=safe(async e=>{
+for(const id of filterIds)$(id).onchange=safe(async e=>{
  params[id]=e.target.value;
  if(id==='year'){
    const available=state.months.some(date=>date.startsWith(params.year)&&date.slice(5)===params.month);
    if(!available)params.month='';
    updateDateFilters();
  }
+ renderFilterStatus();
  await reset();
 });
 $('libNav').onclick=safe(async()=>{collections=false;renderCollectionPreview();await reset(localStorage.libraryFocus||localStorage.lastPhoto||'sample');});
-$('colNav').onclick=safe(async()=>{if(!collections)localStorage.libraryFocus=localStorage.lastPhoto||'';collections=true;renderCollectionPreview();viewCol=active;for(const k of ['camera','year','month'])params[k]='';await refresh();await reset();});
+$('colNav').onclick=safe(async()=>{if(!collections)localStorage.libraryFocus=localStorage.lastPhoto||'';collections=true;renderCollectionPreview();viewCol=active;for(const id of filterIds)params[id]='';await refresh();await reset();});
 $('viewCollection').onchange=safe(async e=>{viewCol=Number(e.target.value);await refresh();await reset();});
 $('loupe').onclick=safe(async()=>{mode='loupe';await go(pos);});
 $('grid').onclick=safe(async()=>{mode='grid';if(await load(Math.floor(pos/60)*60))render();});
