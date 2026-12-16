@@ -452,6 +452,11 @@ async function serve(req,res){
       return json(res,{ok:true});
     }finally{changingBin=false;}
   }
+  if(p==='/api/search/settings' && req.method==='POST'){
+    const idleMinutes=(await body(req))?.idleMinutes;
+    if(!search.updateIdleMinutes(idleMinutes))return json(res,{error:'Choose a valid search model timeout.'},400);
+    return json(res,{idleMinutes});
+  }
   if(p==='/api/search/retry' && req.method==='POST'){
     search.retry();
     return json(res,search.status(),202);

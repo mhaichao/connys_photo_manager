@@ -5,12 +5,30 @@ import {fileURLToPath} from 'node:url';
 import {Worker} from 'node:worker_threads';
 
 const model = 'google/siglip2-giant-opt-patch16-384';
+const defaultIdleMinutes = 15;
+const idleOptions = [5, 15, 30, 60, 0];
 const workerFile = fileURLToPath(new URL('./semantic_worker.py', import.meta.url));
 const python = process.env.SIGLIP_PYTHON || fileURLToPath(new URL(
   process.platform === 'win32' ? './.venv/Scripts/python.exe' : './.venv/bin/python', import.meta.url));
 
-function encoder() {
-  let child, waiting = [], idle, ready = false;
+function encoder(idleMinutes) {
+  let child, waiting = [], idle, idleSince = null, ready = false;
+  function stop(proc, error) {
+    if (child !== proc) return;
+    child = null;
+    ready = false;
+    idleSince = null;
+    clearTimeout(idle);
+    proc.kill();
+    for (const pending of waiting.splice(0)) pending.reject(error);
+  }
+  function scheduleIdle() {
+    clearTimeout(idle);
+    if (idleSince === null || idleMinutes === 0) return;
+    const proc = child;
+    const remaining = idleMinutes * 60_000 - (performance.now() - idleSince);
+    idle = setTimeout(() => stop(proc, new Error('Search worker idle')), remaining).unref();
+  }
   function start() {
     const proc = spawn(python, ['-u', workerFile, model], {
       stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
@@ -22,17 +40,9 @@ function encoder() {
       diagnostic = (diagnostic + chunk).slice(-1500);
       process.stderr.write(chunk);
     });
-    const stop = error => {
-      if (child !== proc) return;
-      child = null;
-      ready = false;
-      clearTimeout(idle);
-      proc.kill();
-      for (const pending of waiting.splice(0)) pending.reject(error);
-    };
-    proc.on('error', stop);
-    proc.stdin.on('error', stop);
-    proc.on('close', () => stop(new Error(diagnostic.trim().split(/\r?\n/).at(-1) || 'Search worker stopped.')));
+    proc.on('error', error => stop(proc, error));
+    proc.stdin.on('error', error => stop(proc, error));
+    proc.on('close', () => stop(proc, new Error(diagnostic.trim().split(/\r?\n/).at(-1) || 'Search worker stopped.')));
     createInterface({input: proc.stdout}).on('line', line => {
       if (proc !== child) return;
       let pending;
@@ -49,17 +59,27 @@ function encoder() {
         if (!bytes.length || bytes.length % 4) throw Error('Invalid search embedding');
         pending.resolve(bytes);
       } catch (error) { (pending ?? waiting.shift())?.reject(error); }
-      if (!waiting.length) idle = setTimeout(() => stop(new Error('Search worker idle')), 300_000).unref();
+      if (!waiting.length) {
+        idleSince = performance.now();
+        scheduleIdle();
+      }
     });
   }
   process.once('exit', () => child?.kill());
   const embed = request => new Promise((resolve, reject) => {
     clearTimeout(idle);
+    idleSince = null;
     if (!child) start();
     waiting.push({resolve, reject});
     child.stdin.write(JSON.stringify(request) + '\n');
   });
-  return {embed, modelReady: () => ready};
+  return {
+    embed, modelReady: () => ready,
+    setIdleMinutes(minutes) {
+      idleMinutes = minutes;
+      scheduleIdle();
+    }
+  };
 }
 
 function rankingWorker(catalog) {
@@ -99,7 +119,11 @@ function rankingWorker(catalog) {
 }
 
 export function semanticSearch(db, preview, catalog) {
-  const {embed, modelReady} = encoder();
+  const storedIdleMinutes = Number(db.prepare("SELECT value FROM library_info WHERE key='search_idle_minutes'").get()?.value);
+  let idleMinutes = idleOptions.includes(storedIdleMinutes) ? storedIdleMinutes : defaultIdleMinutes;
+  const saveIdleMinutes = db.prepare(`INSERT INTO library_info(key,value) VALUES('search_idle_minutes',?)
+    ON CONFLICT(key) DO UPDATE SET value=excluded.value`);
+  const {embed, modelReady, setIdleMinutes} = encoder(idleMinutes);
   const rankInWorker=rankingWorker(catalog);
   db.exec(`CREATE TABLE IF NOT EXISTS photo_embeddings(
     seq INTEGER PRIMARY KEY, media_id INTEGER NOT NULL REFERENCES media(id) ON DELETE CASCADE,
@@ -168,7 +192,14 @@ export function semanticSearch(db, preview, catalog) {
   return {
     configured, modelReady, index, rank,
     invalidate(){revision++;rankings.clear();},
-    status: () => ({...summary.get(model), configured: configured(), modelReady: modelReady(), indexing, skipped, error}),
+    status: () => ({...summary.get(model), configured: configured(), modelReady: modelReady(), idleMinutes, indexing, skipped, error}),
+    updateIdleMinutes(minutes) {
+      if (!idleOptions.includes(minutes)) return false;
+      saveIdleMinutes.run(minutes);
+      idleMinutes = minutes;
+      setIdleMinutes(minutes);
+      return true;
+    },
     retry() {
       if (!indexing) { cursor = 0; error = ''; skipped = 0; stopped = false; void index(); }
     }

@@ -77,6 +77,10 @@ test('a split library keeps its catalog and survives failed and interrupted impo
   const state=await start();
   assert.equal(state.catalog,catalog);
   assert.equal(state.folder,originals);
+  assert.equal(state.search.idleMinutes,15);
+  assert.deepEqual(await api('search/settings',{idleMinutes:30}),{idleMinutes:30});
+  assert.equal((await request('search/settings',{method:'POST',body:JSON.stringify({idleMinutes:-1})})).status,400);
+  assert.equal((await api('state')).search.idleMinutes,30);
   await assert.rejects(fs.stat(path.join(media,'catalog.sqlite')),{code:'ENOENT'});
   const sample=path.join(scratch,'sample.jpg');
   execFileSync('magick',['-size','40x30','xc:red',sample]);
@@ -128,7 +132,7 @@ test('a split library keeps its catalog and survives failed and interrupted impo
       await new Promise(()=>{});
     };`);
   await fs.writeFile(interrupted,interruptedPhoto);
-  await start(preload);
+  assert.equal((await start(preload)).search.idleMinutes,30);
   assert.deepEqual((await api('photos?collection=1')).rows.map(row=>row.id),[initial[0].id]);
   await api('inbox/process',{});
   await until(()=>fs.stat(marker).catch(()=>null));

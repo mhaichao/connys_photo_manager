@@ -18,7 +18,9 @@ const shapes={
 function icons(){document.querySelectorAll('i[data-i]:empty').forEach(i=>i.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true">'+shapes[i.dataset.i]+'</svg>');}
 icons();
 const settingsForm=$('settingsForm');
-const settingFields=Array.from(settingsForm.querySelectorAll('select'));
+const settingFields=Array.from(settingsForm.querySelectorAll('select[name]'));
+const searchIdleField=$('searchIdleMinutes');
+let savedSearchIdleMinutes;
 const preferences={};
 for(const field of settingFields){
  const saved=localStorage.getItem(field.name);
@@ -88,6 +90,7 @@ function renderSearchStatus(){
 async function refresh(){
  syncBinButton();
  state=await api('state');
+ if(searchIdleField.disabled||searchIdleField.value===String(savedSearchIdleMinutes))syncSearchIdleField();
  $('settingsCatalog').textContent=state.catalog;
  $('settingsOriginals').textContent=state.folder;
  $('binCount').hidden=!state.binCount;
@@ -606,6 +609,11 @@ function updateNavigation(){
  if(settingsOpen)$('settingsNav').setAttribute('aria-current','page');
  else $('settingsNav').removeAttribute('aria-current');
 }
+function syncSearchIdleField(){
+ savedSearchIdleMinutes=state.search?.idleMinutes;
+ searchIdleField.disabled=savedSearchIdleMinutes===undefined;
+ if(!searchIdleField.disabled)searchIdleField.value=String(savedSearchIdleMinutes);
+}
 function showPage(focus=false){
  settingsOpen=location.pathname==='/settings';
  $('browsePage').hidden=settingsOpen;
@@ -613,6 +621,7 @@ function showPage(focus=false){
  updateNavigation();
  if(settingsOpen){
    for(const field of settingFields)field.value=preferences[field.name];
+   syncSearchIdleField();
    $('settingsStatus').textContent='';
    if(focus)$('settingsTitle').focus();
  }
@@ -633,6 +642,17 @@ $('settingsNav').onclick=e=>{
 window.addEventListener('popstate',()=>showPage(true));
 settingsForm.onsubmit=safe(async e=>{
  e.preventDefault();
+ const submit=settingsForm.querySelector('[type=submit]');
+ if(submit.disabled)return;
+ $('settingsStatus').textContent='';
+ const idleMinutes=Number(searchIdleField.value);
+ if(!searchIdleField.disabled&&idleMinutes!==savedSearchIdleMinutes){
+   submit.disabled=true;
+   try{
+     const saved=await post('search/settings',{idleMinutes});
+     savedSearchIdleMinutes=state.search.idleMinutes=saved.idleMinutes;
+   }finally{submit.disabled=false;}
+ }
  const previous={...preferences};
  for(const field of settingFields){
    preferences[field.name]=field.value;
