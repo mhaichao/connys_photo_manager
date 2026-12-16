@@ -457,6 +457,10 @@ async function serve(req,res){
     return json(res,search.status(),202);
   }
   if(p==='/api/photos'){
+    const grid=q.get('view')==='grid';
+    const pageSize=Number(q.get('pageSize'));
+    const limit=grid?([50,100,200,300].includes(pageSize)?pageSize:200):60;
+    const gridOffset=(index,total)=>Math.floor(Math.min(index,Math.max(0,total-1))/limit)*limit;
     const query=(q.get('query')||'').trim();
     if(query.length>300)return json(res,{error:'Use 300 characters or fewer.'},400);
     const byFilename=Boolean(query)&&q.get('searchBy')==='filename';
@@ -467,9 +471,11 @@ async function serve(req,res){
       if(!search.configured())return json(res,{error:'Install the local search dependencies first.'},503);
       const {ids,snapshot}=await search.rank(query,where,args,q.get('snapshot'));
       const focus=Math.max(0,ids.indexOf(Number(q.get('focus'))));
-      const offset=q.has('focus')?Math.max(0,focus-10):Math.min(Math.max(0,ids.length-1),Math.max(0,Math.trunc(Number(q.get('offset')))||0));
+      const requestedOffset=Math.max(0,Math.trunc(Number(q.get('offset')))||0);
+      const offset=grid?gridOffset(q.has('focus')?focus:requestedOffset,ids.length)
+        :q.has('focus')?Math.max(0,focus-10):Math.min(Math.max(0,ids.length-1),requestedOffset);
       const rows=all(`SELECT m.*,EXISTS(SELECT 1 FROM stars WHERE media=m.id AND collection=?) starred
-        FROM json_each(?) page JOIN media m ON m.id=page.value ORDER BY page.key`,q.get('active')||1,JSON.stringify(ids.slice(offset,offset+60)));
+        FROM json_each(?) page JOIN media m ON m.id=page.value ORDER BY page.key`,q.get('active')||1,JSON.stringify(ids.slice(offset,offset+limit)));
       return json(res,{total:ids.length,snapshot,offset,focus,modelReady:search.modelReady(),rows:rows.map(x=>({...x,name:path.basename(x.rel)}))});
     }
     const total=get('SELECT COUNT(*) n FROM media NOT INDEXED WHERE '+where,...args).n;
@@ -480,7 +486,8 @@ async function serve(req,res){
       const favorite=get('SELECT date,id FROM media NOT INDEXED WHERE '+where+' AND '+(q.get('focus')==='sample'?'rel LIKE ?':'id=?'),...args,q.get('focus')==='sample'?'%PXL_20250906_014937991.jpg':q.get('focus'));
       if(favorite){const op=asc?'<':'>';focus=get('SELECT COUNT(*) n FROM media NOT INDEXED WHERE '+where+' AND (date,id) '+op+' (?,?)',...args,favorite.date,favorite.id).n;offset=Math.max(0,focus-10);}
     }
-    const rows=all('SELECT id,rel,date,make,model,w,h,aperture,exposure,iso,focal,bytes,EXISTS(SELECT 1 FROM stars WHERE media=m.id AND collection=?) starred FROM media m WHERE '+where+' ORDER BY date '+direction+',id '+direction+' LIMIT 60 OFFSET ?',q.get('active')||1,...args,offset);
+    if(grid)offset=gridOffset(q.has('focus')?focus:offset,total);
+    const rows=all('SELECT id,rel,date,make,model,w,h,aperture,exposure,iso,focal,bytes,EXISTS(SELECT 1 FROM stars WHERE media=m.id AND collection=?) starred FROM media m WHERE '+where+' ORDER BY date '+direction+',id '+direction+' LIMIT ? OFFSET ?',q.get('active')||1,...args,limit,offset);
     return json(res,{total,offset,focus,rows:rows.map(x=>({...x,name:path.basename(x.rel)}))});
   }
   if(p==='/api/collections' && req.method==='POST'){
@@ -564,7 +571,7 @@ async function serve(req,res){
     const file=await preview(row,size,priority);
     res.writeHead(200,{'Content-Type':'image/jpeg','Cache-Control':'private,max-age=31536000,immutable'});await pipeline(createReadStream(file),res);return;
   }
-  const assets={'/':['index.html','text/html'],'/library':['index.html','text/html'],'/conny.webp':['conny.webp','image/webp'],'/app.js':['app.js','text/javascript'],'/style.css':['style.css','text/css'],'/icon.svg':['icon.svg','image/svg+xml']};
+  const assets={'/':['index.html','text/html'],'/library':['index.html','text/html'],'/settings':['index.html','text/html'],'/conny.webp':['conny.webp','image/webp'],'/app.js':['app.js','text/javascript'],'/style.css':['style.css','text/css'],'/icon.svg':['icon.svg','image/svg+xml']};
   if(!assets[p])return json(res,{error:'Not found'},404);
   res.writeHead(200,{'Content-Type':assets[p][1]+'; charset=utf-8'});res.end(await fs.readFile(path.join(publicDir,assets[p][0])));
 }

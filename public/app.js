@@ -8,6 +8,7 @@ const shapes={
  star:'<path d="m12 3 2.8 5.7 6.2.9-4.5 4.4 1.1 6.2-5.6-3-5.6 3 1.1-6.2L3 9.6l6.2-.9z"/>',
  down:'<path d="m6 9 6 6 6-6"/>',plus:'<path d="M12 5v14M5 12h14"/>',
  filter:'<path d="M3 6h8m4 0h6M3 12h2m4 0h12M3 18h11m4 0h3"/><circle cx="13" cy="6" r="2"/><circle cx="7" cy="12" r="2"/><circle cx="16" cy="18" r="2"/>',
+ settings:'<path d="M4 6h9m4 0h3M4 12h3m4 0h9M4 18h9m4 0h3"/><circle cx="15" cy="6" r="2"/><circle cx="9" cy="12" r="2"/><circle cx="15" cy="18" r="2"/>',
  focus:'<path d="M8 3H4v5m12-5h4v5M4 16v5h4m8 0h4v-5"/><circle cx="12" cy="12" r="3"/>',
  grid:'<rect x="3" y="3" width="7" height="7" rx="1"/><rect x="14" y="3" width="7" height="7" rx="1"/><rect x="3" y="14" width="7" height="7" rx="1"/><rect x="14" y="14" width="7" height="7" rx="1"/>',
  expand:'<path d="M14 3h7v7m-7 0 7-7M10 21H3v-7m7 0-7 7"/>',left:'<path d="m15 5-7 7 7 7"/>',right:'<path d="m9 5 7 7-7 7"/>',
@@ -16,10 +17,19 @@ const shapes={
 };
 function icons(){document.querySelectorAll('i[data-i]:empty').forEach(i=>i.innerHTML='<svg viewBox="0 0 24 24" aria-hidden="true">'+shapes[i.dataset.i]+'</svg>');}
 icons();
-let state={},active=Number(localStorage.active)||1,viewCol=active,collections=false,mode='loupe',pos=0,total=0,pageStart=0,items=new Map(),version=0,busyStar=false;
+const settingsForm=$('settingsForm');
+const settingFields=Array.from(settingsForm.querySelectorAll('select'));
+const preferences={};
+for(const field of settingFields){
+ const saved=localStorage.getItem(field.name);
+ preferences[field.name]=Array.from(field.options).some(option=>option.value===saved)?saved:field.value;
+}
+let state={},active=Number(localStorage.active)||1,viewCol=active,collections=false,mode=preferences.startupView,pos=0,total=0,pageStart=0,items=new Map(),version=0,busyStar=false;
+const gridPageSize=()=>Number(preferences.gridPageSize);
+let settingsOpen=false;
 let snapshot=null;
 let collectionPreview;
-const params={query:'',searchBy:$('searchBy').value,camera:'',year:'',month:'',sort:localStorage.photoOrder==='oldest'?'oldest':'newest'};
+const params={query:'',searchBy:preferences.searchMethod,camera:'',year:'',month:'',sort:preferences.photoOrder};
 const filterIds=['camera','year','month'];
 $('sort').value=params.sort;
 const dialog=$('dialog');
@@ -78,6 +88,8 @@ function renderSearchStatus(){
 async function refresh(){
  syncBinButton();
  state=await api('state');
+ $('settingsCatalog').textContent=state.catalog;
+ $('settingsOriginals').textContent=state.folder;
  $('binCount').hidden=!state.binCount;
  $('binCount').textContent=state.binCount.toLocaleString();
  renderSearchStatus();
@@ -187,6 +199,10 @@ async function load(offset=0,focus){
  try{
    const {camera,...filters}=params;
    const q=new URLSearchParams({...filters,active,offset});
+   if(mode==='grid'){
+     q.set('view','grid');
+     q.set('pageSize',gridPageSize());
+   }
    if(camera){
      const [make,model]=JSON.parse(camera);
      q.set('cameraMake',make);
@@ -366,9 +382,9 @@ function render(){
  syncBinButton();
  renderCollectionPreview();
  $('workspace').hidden=empty||grid;$('film').hidden=empty||grid;$('empty').hidden=!empty;
- $('gridview').hidden=empty||!grid;$('pager').hidden=empty||!grid||total<=60;
+ $('gridview').hidden=empty||!grid;$('pager').hidden=empty||!grid||total<=gridPageSize();
  $('collectionBar').hidden=!collections;$('heading').textContent=collections?'Collections':'Photo library';
- $('libNav').classList.toggle('active',!collections);$('colNav').classList.toggle('active',collections);
+ updateNavigation();
  $('loupe').classList.toggle('selected',!grid);$('grid').classList.toggle('selected',grid);
  const descriptionSearch=params.query&&params.searchBy==='description';
  $('photoOrder').hidden=Boolean(descriptionSearch);
@@ -490,10 +506,11 @@ $('openImport').onclick=()=>{
    }finally{uploading=false;e.target.value='';renderImportStatus();}
  });
 };
-$('searchBy').onchange=()=>{
+function updateSearchMethod(){
  $('query').placeholder=$('searchBy').value==='filename'?'Enter a filename or part of it':'Describe a photo, e.g. a dog at the beach';
  renderSearchStatus();
-};
+}
+$('searchBy').onchange=updateSearchMethod;
 $('searchForm').onsubmit=safe(async e=>{
  e.preventDefault();
  params.query=$('query').value.trim();
@@ -507,7 +524,8 @@ $('retrySearch').onclick=safe(async()=>{await post('search/retry');await refresh
 $('active').onchange=safe(async e=>{active=Number(e.target.value);localStorage.active=active;if(collections)viewCol=active;renderCollectionPreview();await refresh();await reset(collections?null:localStorage.lastPhoto);});
 $('sort').onchange=safe(async e=>{
  params.sort=e.target.value;
- localStorage.photoOrder=params.sort;
+ preferences.photoOrder=params.sort;
+ localStorage.photoOrder=preferences.photoOrder;
  await reset();
 });
 for(const id of filterIds)$(id).onchange=safe(async e=>{
@@ -520,12 +538,12 @@ for(const id of filterIds)$(id).onchange=safe(async e=>{
  renderFilterStatus();
  await reset();
 });
-$('libNav').onclick=safe(async()=>{collections=false;renderCollectionPreview();await reset(localStorage.libraryFocus||localStorage.lastPhoto||'sample');});
-$('colNav').onclick=safe(async()=>{if(!collections)localStorage.libraryFocus=localStorage.lastPhoto||'';collections=true;renderCollectionPreview();viewCol=active;for(const id of filterIds)params[id]='';await refresh();await reset();});
+$('libNav').onclick=safe(async()=>{if(leaveSettings()&&!collections)return;collections=false;renderCollectionPreview();await reset(localStorage.libraryFocus||localStorage.lastPhoto||'sample');});
+$('colNav').onclick=safe(async()=>{if(leaveSettings()&&collections)return;if(!collections)localStorage.libraryFocus=localStorage.lastPhoto||'';collections=true;renderCollectionPreview();viewCol=active;for(const id of filterIds)params[id]='';await refresh();await reset();});
 $('viewCollection').onchange=safe(async e=>{viewCol=Number(e.target.value);await refresh();await reset();});
 $('loupe').onclick=safe(async()=>{mode='loupe';await go(pos);});
-$('grid').onclick=safe(async()=>{mode='grid';if(await load(Math.floor(pos/60)*60))render();});
-for(const [key,step] of [['backPage',-60],['nextPage',60]])$(key).onclick=safe(async()=>{pos=Math.max(0,pageStart+step);if(await load(pos))render();});
+$('grid').onclick=safe(async()=>{mode='grid';if(await load(pos))render();});
+for(const [key,direction] of [['backPage',-1],['nextPage',1]])$(key).onclick=safe(async()=>{pos=Math.max(0,pageStart+direction*gridPageSize());if(await load(pos))render();});
 $('star').onclick=safe(toggleStar);
 $('moveToBin').onclick=safe(moveToBin);
 $('binNav').onclick=()=>{
@@ -563,11 +581,15 @@ $('confirmEmpty').onclick=()=>runBinAction(async()=>{
  binDialog.querySelector('.close').focus();
 });
 $('prev').onclick=safe(()=>go(pos-1));$('next').onclick=safe(()=>go(pos+1));
-$('fit').onclick=()=>{const fit=$('canvas').classList.toggle('contain');$('fit').querySelector('span').textContent=fit?'Fill':'Fit';};
+function setFraming(fit){
+ $('canvas').classList.toggle('contain',fit);
+ $('fit').querySelector('span').textContent=fit?'Fill':'Fit';
+}
+$('fit').onclick=()=>setFraming(!$('canvas').classList.contains('contain'));
 async function full(){if(document.fullscreenElement)await document.exitFullscreen();else await $('canvas').requestFullscreen();}
 $('expand').onclick=safe(full);
 document.addEventListener('keydown',safe(async e=>{
- if(dialog.open||binDialog.open||$('aboutDialog').open||e.target.isContentEditable||['INPUT','SELECT','TEXTAREA'].includes(e.target.tagName)||e.ctrlKey||e.altKey||e.metaKey||mode==='grid'||!total)return;
+ if(settingsOpen||dialog.open||binDialog.open||$('aboutDialog').open||e.target.isContentEditable||['INPUT','SELECT','TEXTAREA'].includes(e.target.tagName)||e.ctrlKey||e.altKey||e.metaKey||mode==='grid'||!total)return;
  const k=e.key.toLowerCase();
  if(['arrowleft','arrowright','s','f','delete'].includes(k))e.preventDefault();
  if(k==='delete'&&!e.repeat&&!e.shiftKey)await moveToBin();
@@ -577,6 +599,61 @@ const aboutDialog=$('aboutDialog');
 $('aboutNav').onclick=()=>aboutDialog.showModal();
 aboutDialog.addEventListener('click',e=>{if(e.target===aboutDialog)aboutDialog.close();});
 dialog.addEventListener('click',e=>{if(e.target===dialog)dialog.close();});
+function updateNavigation(){
+ $('libNav').classList.toggle('active',!settingsOpen&&!collections);
+ $('colNav').classList.toggle('active',!settingsOpen&&collections);
+ $('settingsNav').classList.toggle('active',settingsOpen);
+ if(settingsOpen)$('settingsNav').setAttribute('aria-current','page');
+ else $('settingsNav').removeAttribute('aria-current');
+}
+function showPage(focus=false){
+ settingsOpen=location.pathname==='/settings';
+ $('browsePage').hidden=settingsOpen;
+ $('settingsPage').hidden=!settingsOpen;
+ updateNavigation();
+ if(settingsOpen){
+   for(const field of settingFields)field.value=preferences[field.name];
+   $('settingsStatus').textContent='';
+   if(focus)$('settingsTitle').focus();
+ }
+}
+function leaveSettings(){
+ if(!settingsOpen)return false;
+ history.pushState(null,'','/');
+ showPage();
+ return true;
+}
+$('settingsNav').onclick=e=>{
+ if(e.ctrlKey||e.metaKey||e.shiftKey||e.altKey)return;
+ e.preventDefault();
+ if(settingsOpen)return;
+ history.pushState(null,'','/settings');
+ showPage(true);
+};
+window.addEventListener('popstate',()=>showPage(true));
+settingsForm.onsubmit=safe(async e=>{
+ e.preventDefault();
+ const previous={...preferences};
+ for(const field of settingFields){
+   preferences[field.name]=field.value;
+   localStorage.setItem(field.name,field.value);
+ }
+ params.sort=$('sort').value=preferences.photoOrder;
+ if(previous.searchMethod!==preferences.searchMethod){
+   $('searchBy').value=preferences.searchMethod;
+   updateSearchMethod();
+ }
+ if(previous.loupeFraming!==preferences.loupeFraming)setFraming(preferences.loupeFraming==='fit');
+ if(previous.photoOrder!==preferences.photoOrder)await reset();
+ else if(mode==='grid'&&previous.gridPageSize!==preferences.gridPageSize){
+   if(await load(pos))render();
+ }
+ if(settingsOpen)$('settingsStatus').textContent='Preferences saved.';
+});
+$('searchBy').value=preferences.searchMethod;
+updateSearchMethod();
+setFraming(preferences.loupeFraming==='fit');
+showPage();
 await safe(async()=>{await refresh();await reset(localStorage.lastPhoto||'sample');})();
 let polling=false;
 setInterval(safe(async()=>{

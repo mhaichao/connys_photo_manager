@@ -1,6 +1,6 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#111315"><title>Conny’s Photo Manager</title><link rel="icon" href="/conny.webp"><link rel="stylesheet" href="/style.css"></head><body>
-<header><a class="brand" href="/" aria-label="Photo manager home"><img src="/conny.webp" alt=""><span>Conny’s <b>Photo Manager</b></span></a><nav><button id="libNav" class="nav active"><i data-i="library"></i>Library</button><button id="colNav" class="nav"><i data-i="layers"></i>Collections</button><button id="binNav" class="nav" aria-haspopup="dialog" aria-controls="binDialog"><i data-i="bin"></i>Bin<span id="binCount" hidden></span></button><button id="aboutNav" class="nav" aria-haspopup="dialog" aria-controls="aboutDialog"><i data-i="info"></i>About</button></nav><button class="import" id="openImport"><i data-i="import"></i>Import media</button></header>
-<main><div class="heading"><div><div class="eyebrow"><span class="dot"></span> LOCAL WORKSPACE</div><h1 id="heading">Photo library</h1></div><div class="activeBox"><i data-i="star"></i><div><small>ACTIVE COLLECTION</small><select aria-label="Active collection" id="active"></select></div><i data-i="down"></i><button id="newCol" title="Create collection" aria-label="Create collection"><i data-i="plus"></i></button></div></div>
+<header><a class="brand" href="/" aria-label="Photo manager home"><img src="/conny.webp" alt=""><span>Conny’s <b>Photo Manager</b></span></a><nav><button id="libNav" class="nav active"><i data-i="library"></i>Library</button><button id="colNav" class="nav"><i data-i="layers"></i>Collections</button><button id="binNav" class="nav" aria-haspopup="dialog" aria-controls="binDialog"><i data-i="bin"></i>Bin<span id="binCount" hidden></span></button><a id="settingsNav" class="nav" href="/settings"><i data-i="settings"></i>Settings</a><button id="aboutNav" class="nav" aria-haspopup="dialog" aria-controls="aboutDialog"><i data-i="info"></i>About</button></nav><button class="import" id="openImport"><i data-i="import"></i>Import media</button></header>
+<main id="browsePage"><div class="heading"><div><div class="eyebrow"><span class="dot"></span> LOCAL WORKSPACE</div><h1 id="heading">Photo library</h1></div><div class="activeBox"><i data-i="star"></i><div><small>ACTIVE COLLECTION</small><select aria-label="Active collection" id="active"></select></div><i data-i="down"></i><button id="newCol" title="Create collection" aria-label="Create collection"><i data-i="plus"></i></button></div></div>
 <form id="searchForm" role="search"><label class="pick"><select id="searchBy" aria-label="Search by"><option value="description">Description</option><option value="filename">Filename</option></select><i data-i="down"></i></label><input id="query" type="search" maxlength="300" placeholder="Describe a photo, e.g. a dog at the beach" aria-label="Photo search query"><button class="action" type="submit">Search</button><button type="button" id="clearSearch" hidden>Clear</button><span id="searchStatus" role="status"></span><button type="button" id="retrySearch" hidden>Retry indexing</button></form>
 <section class="toolbar"><div class="filterGroup"><span class="filters"><i data-i="filter"></i>Filters</span><label class="pick"><select id="camera" aria-label="Camera maker and model"></select><i data-i="down"></i></label><label class="pick"><select id="year" aria-label="Capture year"></select><i data-i="down"></i></label><label class="pick"><select id="month" aria-label="Capture month"></select><i data-i="down"></i></label><span id="filterStatus" role="status"></span></div>
 <div class="viewControls"><label class="pick" id="photoOrder" hidden><select id="sort" aria-label="Sort by capture date"><option value="newest">Newest first</option><option value="oldest">Oldest first</option></select><i data-i="down"></i></label><div class="modes"><button id="loupe" class="selected"><i data-i="focus"></i>Loupe</button><button id="grid"><i data-i="grid"></i>Grid</button></div></div></section>
@@ -23,6 +23,38 @@
 </aside>
 </div>
 <footer><span><span class="dot"></span><span id="status">Library online</span></span><div><kbd>←</kbd><kbd>→</kbd> Navigate <b></b><kbd>S</kbd> Star photo <b></b><kbd>Del</kbd> Move to Bin <b></b><kbd>F</kbd> Full screen</div></footer></main>
+<main id="settingsPage" hidden>
+  <h1 id="settingsTitle" tabindex="-1">Settings</h1>
+  <form id="settingsForm">
+    <section class="settingsPanel" aria-labelledby="browsingSettings">
+      <h2 id="browsingSettings">Browsing</h2>
+      <label class="settingsRow"><span>Photos per grid page</span>
+        <select name="gridPageSize"><option>50</option><option>100</option><option selected>200</option><option>300</option></select>
+      </label>
+      <label class="settingsRow"><span>Startup view</span>
+        <select name="startupView"><option value="loupe">Loupe</option><option value="grid">Grid</option></select>
+      </label>
+      <label class="settingsRow"><span>Sort by capture date</span>
+        <select name="photoOrder"><option value="newest">Newest first</option><option value="oldest">Oldest first</option></select>
+      </label>
+      <label class="settingsRow"><span>Default search method</span>
+        <select name="searchMethod"><option value="description">Description</option><option value="filename">Filename</option></select>
+      </label>
+      <label class="settingsRow"><span>Default Loupe framing</span>
+        <select name="loupeFraming"><option value="fill">Fill for landscape photos</option><option value="fit">Fit entire photo</option></select>
+      </label>
+    </section>
+    <div class="settingsActions"><button class="primary" type="submit">Save preferences</button><span id="settingsStatus" role="status"></span></div>
+  </form>
+  <section class="settingsPanel" aria-labelledby="storageSettings">
+    <h2 id="storageSettings">Library storage</h2>
+    <dl class="settingsPaths">
+      <dt>Catalog</dt><dd id="settingsCatalog">Loading…</dd>
+      <dt>Originals</dt><dd id="settingsOriginals">Loading…</dd>
+    </dl>
+    <p>To change library locations, stop the server and run <code>npm run library -- "folder"</code> from the project folder.</p>
+  </section>
+</main>
 <dialog id="aboutDialog" aria-labelledby="aboutTitle">
   <form method="dialog"><button class="close" aria-label="Close About">×</button></form>
   <img class="aboutBadge" src="/conny.webp" width="80" height="80" alt="">
