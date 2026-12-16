@@ -19,13 +19,14 @@ icons();
 let state={},active=Number(localStorage.active)||1,viewCol=active,collections=false,mode='loupe',pos=0,total=0,pageStart=0,items=new Map(),version=0,busyStar=false;
 let snapshot=null;
 let collectionPreview;
-const params={query:'',camera:'',year:'',month:'',sort:localStorage.photoOrder==='oldest'?'oldest':'newest'};
+const params={query:'',searchBy:$('searchBy').value,camera:'',year:'',month:'',sort:localStorage.photoOrder==='oldest'?'oldest':'newest'};
 const filterIds=['camera','year','month'];
 $('sort').value=params.sort;
 const dialog=$('dialog');
 const binDialog=$('binDialog');
 let movingToBin=false,binBusy=false,binOffset=0;
 let loadingPhotos=false,renderedPhoto=null;
+let searchError='';
 let timer;
 function toast(s){$('toast').textContent=s;$('toast').style.display='block';clearTimeout(timer);timer=setTimeout(()=>$('toast').style.display='none',2700);}
 async function api(route,opts){const res=await fetch('/api/'+route,opts);const data=await res.json();if(!res.ok)throw Error(data.error);return data;}
@@ -56,12 +57,23 @@ function updateDateFilters(){
 }
 function renderSearchStatus(){
  const search=state.search;
- const matches=params.query && total ? total+' closest '+(total===1?'photo':'photos')+' · ' : '';
- $('searchStatus').textContent=!search.configured?'Set up semantic search using the README.':
+ const selectedDescription=$('searchBy').value==='description';
+ const byDescription=params.query?params.searchBy==='description':selectedDescription;
+ const needsSetup=selectedDescription&&!search?.configured;
+ const matches=params.query?total+(byDescription&&total?' closest':' matching')+' '+(total===1?'photo':'photos'):'';
+ const indexing=search&&(search.indexing?'Indexing… ':'')+search.indexed+' of '+state.count+' searchable'+(search.skipped?' · '+search.skipped+' skipped':'');
+ const loadingMessage=byDescription&&search?.configured&&!search.modelReady?
+   'Loading description search… This can take a moment.':'Searching…';
+ const message=params.query&&loadingPhotos?loadingMessage:
+   searchError?'Search failed. '+searchError:
+   needsSetup?'Set up semantic search using the README.':
+   !byDescription||!search?matches:
    search.error?'Indexing paused. '+search.error:
-   matches+(search.indexing?'Indexing… ':'')+search.indexed+' of '+state.count+' searchable'+(search.skipped?' · '+search.skipped+' skipped':'');
- $('retrySearch').hidden=!search.configured||search.indexing||!(search.error||search.skipped);
- $('query').disabled=$('searchForm').querySelector('[type=submit]').disabled=!search.configured;
+   [matches,indexing].filter(Boolean).join(' · ');
+ const status=$('searchStatus');
+ if(status.textContent!==message)status.textContent=message;
+ $('retrySearch').hidden=!byDescription||!search?.configured||search.indexing||!(search.error||search.skipped);
+ $('searchForm').querySelector('[type=submit]').disabled=needsSetup;
 }
 async function refresh(){
  syncBinButton();
@@ -167,6 +179,10 @@ async function runBinAction(action){
 async function load(offset=0,focus){
  const serial=++version;
  loadingPhotos=true;
+ if(params.query||searchError){
+   searchError='';
+   renderSearchStatus();
+ }
  syncBinButton();
  try{
    const {camera,...filters}=params;
@@ -181,6 +197,7 @@ async function load(offset=0,focus){
    if(focus)q.set('focus',focus);
    const data=await api('photos?'+q);
    if(serial!==version)return false;
+   if(typeof data.modelReady==='boolean'&&state.search)state.search.modelReady=data.modelReady;
    snapshot=data.snapshot??null;
    total=data.total;
    pageStart=data.offset;
@@ -188,9 +205,17 @@ async function load(offset=0,focus){
    if(focus)pos=data.focus;
    pos=Math.max(0,Math.min(pos,total-1));
    return true;
- }catch(error){if(serial!==version)return false;throw error;}
+ }catch(error){
+   if(serial!==version)return false;
+   if(params.query)searchError=error.message;
+   throw error;
+ }
  finally{
-   if(serial===version){loadingPhotos=false;syncBinButton();}
+   if(serial===version){
+     loadingPhotos=false;
+     if(params.query)renderSearchStatus();
+     syncBinButton();
+   }
  }
 }
 const safe=handler=>async(...args)=>{try{await handler(...args);}catch(e){toast(e.message);}};
@@ -345,11 +370,12 @@ function render(){
  $('collectionBar').hidden=!collections;$('heading').textContent=collections?'Collections':'Photo library';
  $('libNav').classList.toggle('active',!collections);$('colNav').classList.toggle('active',collections);
  $('loupe').classList.toggle('selected',!grid);$('grid').classList.toggle('selected',grid);
- $('photoOrder').hidden=Boolean(params.query);
+ const descriptionSearch=params.query&&params.searchBy==='description';
+ $('photoOrder').hidden=Boolean(descriptionSearch);
  $('clearSearch').hidden=!params.query;
  renderSearchStatus();
- $('empty').querySelector('h2').textContent=params.query?'No searchable photos here yet':'No photos here yet';
- $('empty').querySelector('p').textContent=params.query?'Check indexing progress or broaden your filters.':(params.camera||params.year||params.month)?'Try another camera or date filter.':collections?'Browse the library and press S to add a photo to your active collection.':'Open Import media to add photos and process the inbox.';
+ $('empty').querySelector('h2').textContent=params.query?'No matching photos':'No photos here yet';
+ $('empty').querySelector('p').textContent=descriptionSearch?'Check indexing progress or broaden your filters.':params.query?'Try a different filename or broaden your filters.':(params.camera||params.year||params.month)?'Try another camera or date filter.':collections?'Browse the library and press S to add a photo to your active collection.':'Open Import media to add photos and process the inbox.';
  if(empty||grid)clearPreview();
  if(empty)return;
  if(grid){
@@ -394,6 +420,7 @@ function show(html){$('modalBody').innerHTML=html;dialog.showModal();}
 $('newCol').onclick=()=>{show('<h2>New collection</h2><form id="newForm"><label for="name">Collection name</label><input id="name" maxlength="80" placeholder="e.g. Summer selects" required><p>New stars will go into this collection.</p><p id="error"></p><button class="primary">Create collection</button></form>');$('name').focus();
  $('newForm').onsubmit=async e=>{e.preventDefault();try{const {id}=await post('collections',{name:$('name').value});active=viewCol=id;localStorage.active=id;dialog.close();await refresh();await reset(collections?null:localStorage.lastPhoto);toast('Collection created');}catch(err){$('error').textContent=err.message;}};};
 let uploading=false,starting=false;
+let lastPoll=Date.now();
 function renderImportStatus(){
  const {processing,lastError,lastScan,inboxProgress,issueCount}=state;
  const running=starting||processing;
@@ -449,6 +476,7 @@ $('openImport').onclick=()=>{
    renderImportStatus();
    try{
      Object.assign(state,await post('inbox/process'));
+     lastPoll=Date.now();
    }finally{starting=false;renderImportStatus();}
  });
  $('choose').onclick=()=>$('upload').click();
@@ -462,12 +490,16 @@ $('openImport').onclick=()=>{
    }finally{uploading=false;e.target.value='';renderImportStatus();}
  });
 };
+$('searchBy').onchange=()=>{
+ $('query').placeholder=$('searchBy').value==='filename'?'Enter a filename or part of it':'Describe a photo, e.g. a dog at the beach';
+ renderSearchStatus();
+};
 $('searchForm').onsubmit=safe(async e=>{
  e.preventDefault();
  params.query=$('query').value.trim();
+ params.searchBy=$('searchBy').value;
  mode=params.query?'grid':mode;
  $('clearSearch').hidden=!params.query;
- if(params.query)$('searchStatus').textContent='Searching…';
  try{await reset();}catch(error){total=0;items.clear();render();throw error;}
 });
 $('clearSearch').onclick=safe(async()=>{$('query').value=params.query='';await reset();});
@@ -546,16 +578,25 @@ $('aboutNav').onclick=()=>aboutDialog.showModal();
 aboutDialog.addEventListener('click',e=>{if(e.target===aboutDialog)aboutDialog.close();});
 dialog.addEventListener('click',e=>{if(e.target===dialog)dialog.close();});
 await safe(async()=>{await refresh();await reset(localStorage.lastPhoto||'sample');})();
-let lastPoll=Date.now();
 let polling=false;
 setInterval(safe(async()=>{
- if(polling||starting||(!state.processing&&Date.now()-lastPoll<6500))return;
+ const interval=state.processing?5000:6500;
+ if(polling||starting||Date.now()-lastPoll<interval)return;
  polling=true;
  lastPoll=Date.now();
  const old=state.count,oldBinCount=state.binCount;
  try{
+   if(state.processing){
+     const status=await api('inbox/status');
+     if(status.processing){
+       Object.assign(state,status);
+       renderImportStatus();
+       return;
+     }
+   }
    await refresh();
    const firstMatches=params.query&&!total&&snapshot!==null&&state.search.snapshot>snapshot;
-   if(!movingToBin&&!binBusy&&((!params.query&&old!==state.count)||oldBinCount!==state.binCount||firstMatches))await reset(items.get(pos)?.id);
+   const catalogChanged=old!==state.count&&(!params.query||params.searchBy==='filename');
+   if(!movingToBin&&!binBusy&&(catalogChanged||oldBinCount!==state.binCount||firstMatches))await reset(items.get(pos)?.id);
  }finally{polling=false;}
 }),1000);

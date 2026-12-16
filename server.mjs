@@ -31,6 +31,8 @@ INSERT OR IGNORE INTO collections(id,name) VALUES(1,'My selects');`);
 const all=(sql,...args)=>db.prepare(sql).all(...args);
 const get=(sql,...args)=>db.prepare(sql).get(...args);
 const run=(sql,...args)=>db.prepare(sql).run(...args);
+const nameKey=name=>name.normalize('NFC').toLowerCase();
+db.function('filename_key',{deterministic:true},rel=>nameKey(path.basename(rel)));
 const mediaColumns=new Set(all('PRAGMA table_info(media)').map(column=>column.name));
 if(!mediaColumns.has('bin_state')){
   db.exec('ALTER TABLE media ADD COLUMN bin_state TEXT');
@@ -398,9 +400,14 @@ async function serve(req,res){
   if(req.method!=='GET' && req.headers.origin && new URL(req.headers.origin).host!==req.headers.host)return json(res,{error:'Invalid origin'},403);
   if(p==='/api/state'){
     const rows=all('SELECT id,name,(SELECT COUNT(*) FROM stars JOIN media ON media.id=stars.media WHERE collection=c.id AND '+activePhoto+') AS count FROM collections c ORDER BY id');
-    const count=get('SELECT COUNT(*) n FROM media WHERE '+activePhoto).n;
-    const cameras=all("SELECT DISTINCT coalesce(make,'') AS make,coalesce(model,'') AS model FROM media WHERE "+activePhoto+" AND (make<>'' OR model<>'') ORDER BY make,model");
-    return json(res,{collections:rows,count,binCount:binCount(),search:search.status(),cameras,previewNamespace:namespace,videos:get('SELECT COUNT(*) n FROM media WHERE video=1 AND source IS NULL').n,months:all('SELECT DISTINCT substr(date,1,7) val FROM media WHERE '+activePhoto+' ORDER BY val DESC').map(x=>x.val),makes:all("SELECT DISTINCT make FROM media WHERE "+activePhoto+" AND make<>'' ORDER BY make").map(x=>x.make),models:all("SELECT DISTINCT model FROM media WHERE "+activePhoto+" AND model<>'' ORDER BY model").map(x=>x.model),...inboxStatus(),inbox,folder:photos,catalog});
+    // A fingerprint index scan fetches media rows out of order, which is slow on hard drives.
+    const {count,videos}=get(`SELECT COUNT(*) FILTER(WHERE ${activePhoto}) AS count,
+      COUNT(*) FILTER(WHERE video=1 AND source IS NULL) AS videos FROM media NOT INDEXED`);
+    const cameras=all("SELECT DISTINCT coalesce(make,'') AS make,coalesce(model,'') AS model FROM media NOT INDEXED WHERE "+activePhoto+" AND (make<>'' OR model<>'') ORDER BY make,model");
+    const months=all('SELECT DISTINCT substr(date,1,7) val FROM media NOT INDEXED WHERE '+activePhoto+' ORDER BY val DESC').map(x=>x.val);
+    const makes=all("SELECT DISTINCT make FROM media NOT INDEXED WHERE "+activePhoto+" AND make<>'' ORDER BY make").map(x=>x.make);
+    const models=all("SELECT DISTINCT model FROM media NOT INDEXED WHERE "+activePhoto+" AND model<>'' ORDER BY model").map(x=>x.model);
+    return json(res,{collections:rows,count,binCount:binCount(),search:search.status(),cameras,previewNamespace:namespace,videos,months,makes,models,...inboxStatus(),inbox,folder:photos,catalog});
   }
   if(p==='/api/bin' && req.method==='GET'){
     const total=binCount();
@@ -450,25 +457,28 @@ async function serve(req,res){
     return json(res,search.status(),202);
   }
   if(p==='/api/photos'){
-    const [where,args]=criteria(q);
     const query=(q.get('query')||'').trim();
-    if(query){
-      if(query.length>300)return json(res,{error:'Use 300 characters or fewer.'},400);
-      if(!search.status().configured)return json(res,{error:'Install the local search dependencies first.'},503);
+    if(query.length>300)return json(res,{error:'Use 300 characters or fewer.'},400);
+    const byFilename=Boolean(query)&&q.get('searchBy')==='filename';
+    const [filters,args]=criteria(q);
+    const where=byFilename?filters+' AND instr(filename_key(rel),?)>0':filters;
+    if(byFilename)args.push(nameKey(query));
+    if(query&&!byFilename){
+      if(!search.configured())return json(res,{error:'Install the local search dependencies first.'},503);
       const {ids,snapshot}=await search.rank(query,where,args,q.get('snapshot'));
       const focus=Math.max(0,ids.indexOf(Number(q.get('focus'))));
       const offset=q.has('focus')?Math.max(0,focus-10):Math.min(Math.max(0,ids.length-1),Math.max(0,Math.trunc(Number(q.get('offset')))||0));
       const rows=all(`SELECT m.*,EXISTS(SELECT 1 FROM stars WHERE media=m.id AND collection=?) starred
         FROM json_each(?) page JOIN media m ON m.id=page.value ORDER BY page.key`,q.get('active')||1,JSON.stringify(ids.slice(offset,offset+60)));
-      return json(res,{total:ids.length,snapshot,offset,focus,rows:rows.map(x=>({...x,name:path.basename(x.rel)}))});
+      return json(res,{total:ids.length,snapshot,offset,focus,modelReady:search.modelReady(),rows:rows.map(x=>({...x,name:path.basename(x.rel)}))});
     }
-    const total=get('SELECT COUNT(*) n FROM media WHERE '+where,...args).n;
+    const total=get('SELECT COUNT(*) n FROM media NOT INDEXED WHERE '+where,...args).n;
     const asc=q.get('sort')==='oldest',direction=asc?'ASC':'DESC';
     let offset=Math.max(0,Number(q.get('offset'))||0);
     let focus=0;
     if(q.has('focus')){
-      const favorite=get('SELECT date,id FROM media WHERE '+where+' AND '+(q.get('focus')==='sample'?'rel LIKE ?':'id=?'),...args,q.get('focus')==='sample'?'%PXL_20250906_014937991.jpg':q.get('focus'));
-      if(favorite){const op=asc?'<':'>';focus=get('SELECT COUNT(*) n FROM media WHERE '+where+' AND (date,id) '+op+' (?,?)',...args,favorite.date,favorite.id).n;offset=Math.max(0,focus-10);}
+      const favorite=get('SELECT date,id FROM media NOT INDEXED WHERE '+where+' AND '+(q.get('focus')==='sample'?'rel LIKE ?':'id=?'),...args,q.get('focus')==='sample'?'%PXL_20250906_014937991.jpg':q.get('focus'));
+      if(favorite){const op=asc?'<':'>';focus=get('SELECT COUNT(*) n FROM media NOT INDEXED WHERE '+where+' AND (date,id) '+op+' (?,?)',...args,favorite.date,favorite.id).n;offset=Math.max(0,focus-10);}
     }
     const rows=all('SELECT id,rel,date,make,model,w,h,aperture,exposure,iso,focal,bytes,EXISTS(SELECT 1 FROM stars WHERE media=m.id AND collection=?) starred FROM media m WHERE '+where+' ORDER BY date '+direction+',id '+direction+' LIMIT 60 OFFSET ?',q.get('active')||1,...args,offset);
     return json(res,{total,offset,focus,rows:rows.map(x=>({...x,name:path.basename(x.rel)}))});
@@ -486,6 +496,7 @@ async function serve(req,res){
     if(result.changes)search.invalidate();
     return json(res,{ok:true});
   }
+  if(p==='/api/inbox/status' && req.method==='GET')return json(res,inboxStatus());
   if(p==='/api/inbox/issues' && req.method==='GET'){
     const issues=all('SELECT file,message FROM inbox_issues ORDER BY id');
     res.writeHead(200,{'Content-Type':'text/plain; charset=utf-8','Cache-Control':'no-store'});
@@ -519,7 +530,6 @@ async function serve(req,res){
         zip=path.join(exportDir,'originals.zip');
         const staging=path.join(exportDir,'originals');
         await fs.mkdir(staging);
-        const nameKey=name=>name.normalize('NFC').toLowerCase();
         const reserved=new Set(originals.map(rel=>nameKey(path.basename(rel))));
         const used=new Set();
         for(const rel of originals){

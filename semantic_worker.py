@@ -18,6 +18,7 @@ dtype = torch.float32 if device == "cpu" else torch.float16
 print(f"SigLIP: loading on {device} ({dtype})", file=sys.stderr, flush=True)
 processor = AutoProcessor.from_pretrained(model_id, use_fast=False)
 model = AutoModel.from_pretrained(model_id, dtype=dtype, low_cpu_mem_usage=True).eval().to(device)
+print(json.dumps({"ready": True}), flush=True)
 
 
 def encode(features):

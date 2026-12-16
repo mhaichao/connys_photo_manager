@@ -71,7 +71,7 @@ test('a split library keeps its catalog and survives failed and interrupted impo
   }
   async function processInbox(){
     await api('inbox/process',{});
-    return until(async()=>{const state=await api('state');return state.processing?false:state;});
+    return until(async()=>{const status=await api('inbox/status');return status.processing?false:status;});
   }
 
   const state=await start();
@@ -94,6 +94,15 @@ test('a split library keeps its catalog and survives failed and interrupted impo
   assert.deepEqual(initial.map(row=>row.date),['1998-07-22T00:00:00','2003-04-05T06:07:08']);
   assert.deepEqual(await fs.readFile(path.join(originals,'1998','07','1998-07-22 family.jpg')),photo);
   await api('star',{collection:1,id:initial[0].id,starred:true});
+  assert.equal(state.search.configured,false);
+  const byFilename=(query,filters={})=>api('photos?'+new URLSearchParams({searchBy:'filename',query,...filters}));
+  assert.deepEqual((await byFilename(' FAMILY.JPG ')).rows.map(row=>row.id),[initial[0].id]);
+  assert.deepEqual((await byFilename('.JPG',{sort:'oldest',offset:'1'})).rows.map(row=>row.id),[initial[1].id]);
+  assert.deepEqual((await byFilename('.jpg',{collection:'1',year:'1998'})).rows.map(row=>row.id),[initial[0].id]);
+  assert.equal((await byFilename('.jpg',{collection:'1',year:'2003'})).total,0);
+  assert.equal((await byFilename(path.join('1998','07'))).total,0);
+  assert.equal((await byFilename('%')).total,0);
+  assert.equal((await request('photos?query=family')).status,503);
   await stop();
 
   const legacy=new DatabaseSync(catalog);
@@ -123,6 +132,11 @@ test('a split library keeps its catalog and survives failed and interrupted impo
   assert.deepEqual((await api('photos?collection=1')).rows.map(row=>row.id),[initial[0].id]);
   await api('inbox/process',{});
   await until(()=>fs.stat(marker).catch(()=>null));
+  assert.deepEqual(await api('inbox/status'),{
+    processing:true,lastError:'',lastScan:'',
+    inboxProgress:{total:1,processed:0,imported:0,duplicates:0},
+    issueCount:0,duplicatesFolder:duplicates
+  });
   assert.equal((await api('state')).count,2);
   await stop();
   assert.deepEqual(await fs.readFile(interrupted),interruptedPhoto);
@@ -158,7 +172,7 @@ test('a split library keeps its catalog and survives failed and interrupted impo
   await fs.writeFile(path.join(inbox,'corrupt.jpg'),'broken jpeg');
   await start();
   const scanned=await processInbox();
-  assert.equal(scanned.count,7);
+  assert.equal((await api('state')).count,7);
   assert.deepEqual(scanned.inboxProgress,{total:8,processed:8,imported:4,duplicates:0});
   assert.equal(scanned.issueCount,4);
   assert.deepEqual(await fs.readFile(target('conflict.jpg')),unrelated);
@@ -184,6 +198,7 @@ test('a split library keeps its catalog and survives failed and interrupted impo
   assert.equal(firstPass.duplicatesFolder,duplicates);
   assert.equal(firstPass.inboxProgress.duplicates,1);
   assert.equal(firstPass.inboxProgress.imported,1);
+  const countAfterFirstPass=(await api('state')).count;
   assert.deepEqual(await fs.readdir(folder),[]);
   assert.deepEqual(await fs.readFile(path.join(duplicates,'Renamed.jpg')),olderPhoto);
   assert.deepEqual(await fs.readFile(path.join(originals,'1998','07','1998-07-22 family (2).jpg')),newPhoto);
@@ -195,7 +210,7 @@ test('a split library keeps its catalog and survives failed and interrupted impo
   const repeated=await processInbox();
   assert.equal(repeated.inboxProgress.duplicates,2);
   assert.equal(repeated.inboxProgress.imported,0);
-  assert.equal(repeated.count,firstPass.count);
+  assert.equal((await api('state')).count,countAfterFirstPass);
   assert.deepEqual(await fs.readdir(folder),[]);
   assert.deepEqual((await fs.readdir(duplicates)).sort(),['1998-07-22 family.jpg','Renamed.jpg']);
 });

@@ -10,7 +10,7 @@ const python = process.env.SIGLIP_PYTHON || fileURLToPath(new URL(
   process.platform === 'win32' ? './.venv/Scripts/python.exe' : './.venv/bin/python', import.meta.url));
 
 function encoder() {
-  let child, waiting = [], idle;
+  let child, waiting = [], idle, ready = false;
   function start() {
     const proc = spawn(python, ['-u', workerFile, model], {
       stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true,
@@ -25,6 +25,7 @@ function encoder() {
     const stop = error => {
       if (child !== proc) return;
       child = null;
+      ready = false;
       clearTimeout(idle);
       proc.kill();
       for (const pending of waiting.splice(0)) pending.reject(error);
@@ -34,25 +35,31 @@ function encoder() {
     proc.on('close', () => stop(new Error(diagnostic.trim().split(/\r?\n/).at(-1) || 'Search worker stopped.')));
     createInterface({input: proc.stdout}).on('line', line => {
       if (proc !== child) return;
-      const pending = waiting.shift();
-      if (!pending) return;
+      let pending;
       try {
         const reply = JSON.parse(line);
+        if (reply.ready === true) {
+          ready = true;
+          return;
+        }
+        pending = waiting.shift();
+        if (!pending) return;
         if (reply.error) throw Error(reply.error);
         const bytes = Buffer.from(reply.vector, 'base64');
         if (!bytes.length || bytes.length % 4) throw Error('Invalid search embedding');
         pending.resolve(bytes);
-      } catch (error) { pending.reject(error); }
+      } catch (error) { (pending ?? waiting.shift())?.reject(error); }
       if (!waiting.length) idle = setTimeout(() => stop(new Error('Search worker idle')), 300_000).unref();
     });
   }
   process.once('exit', () => child?.kill());
-  return request => new Promise((resolve, reject) => {
+  const embed = request => new Promise((resolve, reject) => {
     clearTimeout(idle);
     if (!child) start();
     waiting.push({resolve, reject});
     child.stdin.write(JSON.stringify(request) + '\n');
   });
+  return {embed, modelReady: () => ready};
 }
 
 function rankingWorker(catalog) {
@@ -92,7 +99,7 @@ function rankingWorker(catalog) {
 }
 
 export function semanticSearch(db, preview, catalog) {
-  const embed = encoder();
+  const {embed, modelReady} = encoder();
   const rankInWorker=rankingWorker(catalog);
   db.exec(`CREATE TABLE IF NOT EXISTS photo_embeddings(
     seq INTEGER PRIMARY KEY, media_id INTEGER NOT NULL REFERENCES media(id) ON DELETE CASCADE,
@@ -159,9 +166,9 @@ export function semanticSearch(db, preview, catalog) {
     }
   }
   return {
-    index, rank,
+    configured, modelReady, index, rank,
     invalidate(){revision++;rankings.clear();},
-    status: () => ({...summary.get(model), configured: configured(), indexing, skipped, error}),
+    status: () => ({...summary.get(model), configured: configured(), modelReady: modelReady(), indexing, skipped, error}),
     retry() {
       if (!indexing) { cursor = 0; error = ''; skipped = 0; stopped = false; void index(); }
     }

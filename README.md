@@ -12,7 +12,11 @@ npm start
 
 Open http://127.0.0.1:5173. To try the optional test importer, place your own media in a `test_photos` folder at the project root and run `npm run import:test` before starting the server. The test importer stages hard links when available and falls back to copies. It preserves the supplied test files. A hard-linked original shares its contents with the test file.
 
-## Search photos by description
+## Search photos
+
+Search defaults to **Description**. To search by filename, choose **Filename** and enter all or part of a filename. Capitalization is ignored, and the results respect your current filters and collection. Filename search works without any model setup.
+
+### Search by description
 
 On Apple Silicon, use native arm64 Python 3.11. From the project directory, set up search once and start the server.
 
@@ -35,7 +39,7 @@ For CPU-only search, skip the NVIDIA-specific install command. To use an existin
 
 The first indexing pass downloads about 7.5 GB into the Hugging Face model cache. The worker uses half precision on NVIDIA GPUs through CUDA or on Apple Silicon through MPS, and processes one preview at a time. It uses the CPU when neither GPU backend is available. It logs the selected device at startup and releases the model after five idle minutes. Photos and search descriptions stay on your computer. [Google’s SigLIP 2 Giant 384 model](https://huggingface.co/google/siglip2-giant-opt-patch16-384)
 
-Existing and newly imported photos are indexed in the background. Progress appears beside the search field, and completed embeddings persist in the library catalog across restarts. Enter a description such as **a dog running at the beach** to see up to 100 photos ranked by similarity within your current filters or collection. You can search during indexing and submit the description again to include newly indexed photos. Select **Clear** to resume chronological browsing.
+Existing and newly imported photos are indexed in the background. Select **Description** to see indexing progress beside the search field. Completed embeddings persist in the library catalog across restarts. Enter a description such as **a dog running at the beach** to see up to 100 photos ranked by similarity within your current filters or collection. You can search during indexing and submit the description again to include newly indexed photos. Select **Clear** to resume chronological browsing.
 
 ## Choose the library folder
 
