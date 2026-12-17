@@ -1,16 +1,23 @@
 <!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><meta name="theme-color" content="#111315"><title>Conny’s Photo Manager</title><link rel="icon" href="/conny.webp"><link rel="stylesheet" href="/style.css"></head><body>
 <header><a class="brand" href="/" aria-label="Photo manager home"><img src="/conny.webp" alt=""><span>Conny’s <b>Photo Manager</b></span></a><nav><button id="libNav" class="nav active"><i data-i="library"></i>Library</button><button id="colNav" class="nav"><i data-i="layers"></i>Collections</button><button id="binNav" class="nav" aria-haspopup="dialog" aria-controls="binDialog"><i data-i="bin"></i>Bin<span id="binCount" hidden></span></button><a id="settingsNav" class="nav" href="/settings"><i data-i="settings"></i>Settings</a><button id="aboutNav" class="nav" aria-haspopup="dialog" aria-controls="aboutDialog"><i data-i="info"></i>About</button></nav><button class="import" id="openImport"><i data-i="import"></i>Import media</button></header>
 <main id="browsePage"><div class="heading"><div><div class="eyebrow"><span class="dot"></span> LOCAL WORKSPACE</div><h1 id="heading">Photo library</h1></div><div class="activeBox"><i data-i="star"></i><div><small>ACTIVE COLLECTION</small><select aria-label="Active collection" id="active"></select></div><i data-i="down"></i><button id="newCol" title="Create collection" aria-label="Create collection"><i data-i="plus"></i></button></div></div>
-<form id="searchForm" role="search"><label class="pick"><select id="searchBy" aria-label="Search by"><option value="description">Description</option><option value="filename">Filename</option></select><i data-i="down"></i></label><input id="query" type="search" maxlength="300" placeholder="Describe a photo, e.g. a dog at the beach" aria-label="Photo search query"><button class="action" type="submit">Search</button><button type="button" id="clearSearch" hidden>Clear</button><span id="searchStatus" role="status"></span><button type="button" id="retrySearch" hidden>Retry indexing</button></form>
-<section class="toolbar"><div class="filterGroup"><span class="filters"><i data-i="filter"></i>Filters</span><label class="pick"><select id="camera" aria-label="Camera maker and model"></select><i data-i="down"></i></label><label class="pick"><select id="year" aria-label="Capture year"></select><i data-i="down"></i></label><label class="pick"><select id="month" aria-label="Capture month"></select><i data-i="down"></i></label><span id="filterStatus" role="status"></span></div>
-<div class="viewControls"><label class="pick" id="photoOrder" hidden><select id="sort" aria-label="Sort by capture date"><option value="newest">Newest first</option><option value="oldest">Oldest first</option></select><i data-i="down"></i></label><div class="modes"><button id="loupe" class="selected"><i data-i="focus"></i>Loupe</button><button id="grid"><i data-i="grid"></i>Grid</button></div></div></section>
+<form id="searchForm" role="search"><label class="pick"><select id="searchBy" aria-label="Search by"><option value="description">Description</option><option value="filename">Filename</option><option value="label">Label</option></select><i data-i="down"></i></label><input id="query" type="search" maxlength="300" placeholder="Describe a photo, e.g. a dog at the beach" aria-label="Photo search query"><button class="action" type="submit">Search</button><button type="button" id="clearSearch" hidden>Clear</button><span id="searchStatus" role="status"></span><button type="button" id="retrySearch" hidden>Retry indexing</button></form>
+<section class="toolbar"><div class="filterGroup"><span class="filters"><i data-i="filter"></i>Filters</span><label class="pick"><select id="camera" aria-label="Camera maker and model"></select><i data-i="down"></i></label><label class="pick"><select id="year" aria-label="Capture year"></select><i data-i="down"></i></label><label class="pick"><select id="month" aria-label="Capture month"></select><i data-i="down"></i></label><label class="pick"><select id="label" aria-label="Filter by label"><option value="">All labels</option></select><i data-i="down"></i></label><span id="filterStatus" role="status"></span></div>
+<div class="viewControls"><button class="action" id="manageLabels" type="button" aria-haspopup="dialog" aria-controls="labelsDialog"><i data-i="label"></i>Manage labels</button><label class="pick" id="photoOrder" hidden><select id="sort" aria-label="Sort by capture date"><option value="newest">Newest first</option><option value="oldest">Oldest first</option></select><i data-i="down"></i></label><div class="modes"><button id="loupe" class="selected"><i data-i="focus"></i>Loupe</button><button id="grid"><i data-i="grid"></i>Grid</button></div></div></section>
 <div id="collectionBar" hidden><label>Viewing <select id="viewCollection" aria-label="Collection to view"></select></label><a id="export" class="action"><i data-i="download"></i>Export originals</a></div>
 <div id="browserLayout">
 <div id="photoBrowser">
 <div id="workspace"><div id="stage"><div id="canvas"><img id="hero" alt=""><div class="stageShade"></div><span class="counter" id="counter"></span><button id="expand" class="float" title="Full screen" aria-label="Full screen"><i data-i="expand"></i></button><button class="arrow prev" id="prev" title="Previous photo (←)" aria-label="Previous photo"><i data-i="left"></i></button><button class="arrow next" id="next" title="Next photo (→)" aria-label="Next photo"><i data-i="right"></i></button><div class="caption"><div><div class="onimage"><span class="line"></span> CURRENT PHOTO</div><strong id="filename"></strong></div><button id="fit" title="Toggle fit or fill" hidden><i data-i="focus"></i><span>Fit</span></button></div></div></div>
-<aside><div class="panelHead"><i data-i="info"></i><h2>Photo details</h2></div><section class="camera"><small>CAMERA</small><div class="cameraInfo"><div class="cameraIcon"><i data-i="camera"></i></div><div><strong id="cam"></strong><div id="maker"></div></div></div><div id="specs"></div></section><section class="file"><small>FILE INFORMATION</small><dl id="details"></dl></section><section class="starbox"><button class="primary" id="star"><i data-i="star"></i><span>Star photo</span><kbd>S</kbd></button><button class="action" id="moveToBin" aria-keyshortcuts="Delete"><i data-i="bin"></i>Move to Bin<kbd>Del</kbd></button></section></aside></div>
+<aside><div class="panelHead"><i data-i="info"></i><h2>Photo details</h2></div><section class="camera"><small>CAMERA</small><div class="cameraInfo"><div class="cameraIcon"><i data-i="camera"></i></div><div><strong id="cam"></strong><div id="maker"></div></div></div><div id="specs"></div></section><section class="file"><small>FILE INFORMATION</small><dl id="details"></dl></section><section class="photoLabels" aria-label="Photo labels"><div id="loupeLabels" class="labelChips"></div><button class="action" id="editPhotoLabels" type="button" aria-haspopup="dialog" aria-controls="labelsDialog"><i data-i="label"></i>Edit labels</button></section><section class="starbox"><button class="primary" id="star"><i data-i="star"></i><span>Star photo</span><kbd>S</kbd></button><button class="action" id="moveToBin" aria-keyshortcuts="Delete"><i data-i="bin"></i>Move to Bin<kbd>Del</kbd></button></section></aside></div>
 <section id="film"><div class="filmHead"><div><i data-i="film"></i><h2>Filmstrip</h2><span id="total"></span></div></div><div id="strip"></div></section>
-<div id="gridview" hidden></div><div id="pager" hidden><button id="backPage">Previous page</button><span></span><button id="nextPage">Next page</button></div><div id="empty" hidden><i data-i="library"></i><h2>No photos here yet</h2><p></p></div>
+<div id="gridSelection" hidden>
+  <span id="selectionCount" role="status"></span>
+  <button class="action" id="selectPage" type="button">Select page</button>
+  <button class="action" id="clearSelection" type="button">Clear selection</button>
+  <button class="primary" id="editSelectedLabels" type="button" aria-haspopup="dialog" aria-controls="labelsDialog"><i data-i="label"></i>Edit labels</button>
+  <button class="action" id="addSelectedToCollections" type="button" aria-haspopup="dialog" aria-controls="addToCollectionsDialog"><i data-i="layers"></i>Add to collections</button>
+</div>
+<div id="gridview" role="group" aria-label="Photos. Click or press Space to select. Double-click or press Enter to open Loupe." hidden></div><div id="pager" hidden><button id="backPage">Previous page</button><span></span><button id="nextPage">Next page</button></div><div id="empty" hidden><i data-i="library"></i><h2>No photos here yet</h2><p></p></div>
 </div>
 <aside id="collectionPreview" aria-labelledby="collectionPreviewTitle" hidden>
   <div class="collectionPreviewHead">
@@ -29,7 +36,11 @@
     <section class="settingsPanel" aria-labelledby="browsingSettings">
       <h2 id="browsingSettings">Browsing</h2>
       <label class="settingsRow"><span>Photos per grid page</span>
-        <select name="gridPageSize"><option>50</option><option>100</option><option selected>200</option><option>300</option></select>
+        <select name="gridPageSize">
+          <option>50</option><option>100</option><option selected>200</option><option>300</option>
+          <option value="500">500</option><option value="750">750</option><option value="1000">1,000</option>
+          <option value="1500">1,500</option><option value="2000">2,000</option>
+        </select>
       </label>
       <label class="settingsRow"><span>Startup view</span>
         <select name="startupView"><option value="loupe">Loupe</option><option value="grid">Grid</option></select>
@@ -38,7 +49,7 @@
         <select name="photoOrder"><option value="newest">Newest first</option><option value="oldest">Oldest first</option></select>
       </label>
       <label class="settingsRow"><span>Default search method</span>
-        <select name="searchMethod"><option value="description">Description</option><option value="filename">Filename</option></select>
+        <select name="searchMethod"><option value="description">Description</option><option value="filename">Filename</option><option value="label">Label</option></select>
       </label>
       <label class="settingsRow"><span>Unload description search model after</span>
         <select id="searchIdleMinutes" disabled><option value="5">5 idle minutes</option><option value="15" selected>15 idle minutes</option><option value="30">30 idle minutes</option><option value="60">60 idle minutes</option><option value="0">Keep loaded</option></select>
@@ -78,5 +89,60 @@
     <button class="action" id="cancelEmpty">Cancel</button>
     <button class="action danger" id="confirmEmpty">Permanently delete photos</button>
   </div>
+</dialog>
+<dialog id="labelsDialog" aria-labelledby="labelsTitle">
+  <form method="dialog"><button class="close" aria-label="Close labels">×</button></form>
+  <h2 id="labelsTitle"></h2>
+  <p id="labelContext" hidden></p>
+  <fieldset id="labelControls">
+    <form id="createLabel">
+      <label for="labelName">New label name</label>
+      <div><input id="labelName" maxlength="80" required><button class="action">Create label</button></div>
+    </form>
+    <div id="manageLabelList" hidden>
+      <details id="importLabels">
+        <summary>Import labels from CSV</summary>
+        <form id="labelImportForm">
+          <label for="importLabelName">Label name</label>
+          <input id="importLabelName" maxlength="80" required>
+          <label for="labelCsv">CSV file</label>
+          <input id="labelCsv" type="file" accept=".csv,text/csv" aria-describedby="labelCsvHelp" required>
+          <p id="labelCsvHelp">Use one filename per row, including the file extension. The <code>filename</code> header is optional.</p>
+          <button class="action">Apply label</button>
+        </form>
+        <p id="labelImportStatus" role="status"></p>
+        <details id="unmatchedLabelFiles" hidden>
+          <summary></summary>
+          <pre></pre>
+        </details>
+      </details>
+      <ul id="labelList" aria-label="Library labels"></ul>
+      <form id="confirmLabelDelete" hidden>
+        <p id="labelDeleteMessage"></p>
+        <button class="action" id="cancelLabelDelete" type="button">Cancel</button>
+        <button class="action danger">Delete label</button>
+      </form>
+    </div>
+    <form id="applyLabels" hidden>
+      <p id="mixedLabelsHint" hidden>A dash means only some selected photos have that label.</p>
+      <div id="labelChoices" class="assignmentChoices" role="group" aria-label="Labels to edit" aria-describedby="mixedLabelsHint"></div>
+      <button class="primary" id="saveLabels">Apply changes</button>
+    </form>
+  </fieldset>
+  <p id="labelStatus" role="status"></p>
+</dialog>
+<dialog id="addToCollectionsDialog" aria-labelledby="addToCollectionsTitle" aria-describedby="collectionSelectionCount">
+  <form method="dialog"><button class="close" aria-label="Close Add to collections">×</button></form>
+  <h2 id="addToCollectionsTitle">Add to collections</h2>
+  <p id="collectionSelectionCount"></p>
+  <form id="assignCollections">
+    <fieldset class="assignmentControls">
+      <div id="collectionChoices" class="assignmentChoices" role="group" aria-label="Existing collections"></div>
+      <label for="newCollectionName">New collection name (optional)</label>
+      <input id="newCollectionName" maxlength="80">
+      <button class="primary" id="saveCollections">Add photos</button>
+    </fieldset>
+  </form>
+  <p id="collectionAssignmentStatus" role="status"></p>
 </dialog>
 <dialog id="dialog"><form method="dialog"><button class="close" aria-label="Close">×</button></form><div id="modalBody"></div></dialog><div id="toast" role="status"></div><script type="module" src="/app.js"></script></body></html>

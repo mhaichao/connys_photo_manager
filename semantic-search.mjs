@@ -118,6 +118,18 @@ function rankingWorker(catalog) {
   });
 }
 
+function cached(cache,key,limit,load) {
+  let result=cache.get(key);
+  if(result)cache.delete(key);
+  else result=load().catch(error=>{
+    if(cache.get(key)===result)cache.delete(key);
+    throw error;
+  });
+  cache.set(key,result);
+  if(cache.size>limit)cache.delete(cache.keys().next().value);
+  return result;
+}
+
 export function semanticSearch(db, preview, catalog) {
   const storedIdleMinutes = Number(db.prepare("SELECT value FROM library_info WHERE key='search_idle_minutes'").get()?.value);
   let idleMinutes = idleOptions.includes(storedIdleMinutes) ? storedIdleMinutes : defaultIdleMinutes;
@@ -165,7 +177,7 @@ export function semanticSearch(db, preview, catalog) {
     } catch (e) { error = e.message; stopped = true; }
     finally { indexing = false; }
   }
-  const rankings=new Map();
+  const rankings=new Map(), queryVectors=new Map();
   let revision=0;
   const latestEmbedding=db.prepare('SELECT seq FROM photo_embeddings WHERE model=? ORDER BY seq DESC LIMIT 1');
   async function rank(text,where,args,requestedSnapshot) {
@@ -175,17 +187,10 @@ export function semanticSearch(db, preview, catalog) {
       if(!snapshot)return {ids:[],snapshot};
       const startedAt=revision;
       const key=JSON.stringify([text,where,args,snapshot]);
-      let ranking=rankings.get(key);
-      if(ranking)rankings.delete(key);
-      else ranking=embed({text}).then(vector=>rankInWorker({model,where,args,snapshot,vector}));
-      rankings.set(key,ranking);
-      if(rankings.size>12)rankings.delete(rankings.keys().next().value);
-      let ids;
-      try{ids=await ranking;}
-      catch(error){
-        if(rankings.get(key)===ranking)rankings.delete(key);
-        throw error;
-      }
+      const ids=await cached(rankings,key,12,async()=>{
+        const vector=await cached(queryVectors,text,16,()=>embed({text}));
+        return rankInWorker({model,where,args,snapshot,vector});
+      });
       if(startedAt===revision)return {ids,snapshot};
     }
   }

@@ -15,9 +15,12 @@ parentPort.on('message',({request,model,where,args,snapshot,vector})=>{
   try{
     const view=new DataView(vector.buffer,vector.byteOffset,vector.byteLength);
     query=Float32Array.from({length:vector.byteLength/4},(_,i)=>view.getFloat32(i*4,true));
-    const rows=db.prepare(`SELECT id FROM media JOIN
-      (SELECT media_id,vector FROM photo_embeddings WHERE model=? AND seq<=? AND length(vector)=?) e ON e.media_id=media.id
-      WHERE ${where} ORDER BY photo_similarity(e.vector) DESC,id LIMIT 100`)
+    // The IN subquery lets SQLite gather matching photo IDs without visiting the vectors.
+    const candidates=args.length?`media_id IN (SELECT id FROM media WHERE ${where})`
+      :`EXISTS (SELECT 1 FROM media WHERE id=photo_embeddings.media_id AND ${where})`;
+    const rows=db.prepare(`SELECT media_id AS id FROM photo_embeddings
+      WHERE model=? AND seq<=? AND length(vector)=? AND ${candidates}
+      ORDER BY photo_similarity(vector) DESC,id LIMIT 100`)
       .all(model,snapshot,vector.byteLength,...args);
     parentPort.postMessage({request,ids:rows.map(row=>row.id)});
   }catch(error){parentPort.postMessage({request,error:error.message});}

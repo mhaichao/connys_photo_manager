@@ -25,6 +25,10 @@ CREATE TABLE IF NOT EXISTS media(id INTEGER PRIMARY KEY,rel TEXT UNIQUE,source T
 CREATE INDEX IF NOT EXISTS dates ON media(date,id);
 CREATE TABLE IF NOT EXISTS collections(id INTEGER PRIMARY KEY,name TEXT UNIQUE COLLATE NOCASE);
 CREATE TABLE IF NOT EXISTS stars(collection INTEGER REFERENCES collections(id),media INTEGER REFERENCES media(id),PRIMARY KEY(collection,media));
+CREATE TABLE IF NOT EXISTS labels(id INTEGER PRIMARY KEY AUTOINCREMENT,name TEXT NOT NULL,name_key TEXT NOT NULL UNIQUE);
+CREATE TABLE IF NOT EXISTS photo_labels(media INTEGER REFERENCES media(id) ON DELETE CASCADE,
+  label INTEGER REFERENCES labels(id) ON DELETE CASCADE,PRIMARY KEY(media,label));
+CREATE INDEX IF NOT EXISTS photos_by_label ON photo_labels(label,media);
 CREATE TABLE IF NOT EXISTS library_info(key TEXT PRIMARY KEY,value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS inbox_issues(id INTEGER PRIMARY KEY,file TEXT NOT NULL,message TEXT NOT NULL);
 INSERT OR IGNORE INTO collections(id,name) VALUES(1,'My selects');`);
@@ -39,10 +43,12 @@ if(!mediaColumns.has('bin_state')){
 }
 if(!mediaColumns.has('import_hash'))db.exec('ALTER TABLE media ADD COLUMN import_hash TEXT');
 if(!mediaColumns.has('content_hash'))db.exec('ALTER TABLE media ADD COLUMN content_hash TEXT');
+const activePhoto='video=0 AND source IS NULL AND bin_state IS NULL';
 db.exec(`CREATE INDEX IF NOT EXISTS binned_media ON media(bin_state,id) WHERE bin_state IS NOT NULL;
 CREATE INDEX IF NOT EXISTS media_fingerprints ON media(bytes,content_hash) WHERE source IS NULL;
+CREATE INDEX IF NOT EXISTS active_photos_by_date ON media(substr(date,1,4),substr(date,6,2)) WHERE ${activePhoto};
+CREATE INDEX IF NOT EXISTS active_photos_by_camera ON media(coalesce(make,''),coalesce(model,''),substr(date,1,4),substr(date,6,2)) WHERE ${activePhoto};
 INSERT OR IGNORE INTO library_info SELECT 'last_media_id', coalesce(max(id),0) FROM media;`);
-const activePhoto='video=0 AND source IS NULL AND bin_state IS NULL';
 run("INSERT OR IGNORE INTO library_info VALUES('preview_namespace',?)",randomUUID());
 const namespace=get("SELECT value FROM library_info WHERE key='preview_namespace'").value;
 const localCache=process.env.LOCALAPPDATA || process.env.XDG_CACHE_HOME || path.join(os.homedir(),'.cache');
@@ -309,7 +315,18 @@ async function warmPreviews(startId){
   finally{warming=false;}
 }
 const json=(res,obj,status=200)=>{res.writeHead(status,{'Content-Type':'application/json','Cache-Control':'no-store'});res.end(JSON.stringify(obj));};
-async function body(req){let s='';for await(const c of req){s+=c;if(s.length>4096)throw Error('Request too large');}return JSON.parse(s);}
+async function body(req,limit=4096){
+  req.setEncoding('utf8');
+  let text='';
+  for await(const chunk of req.iterator({destroyOnReturn:false})){
+    text+=chunk;
+    if(text.length>limit){
+      req.resume();
+      throw Object.assign(Error('Request too large'),{code:'BODY_TOO_LARGE'});
+    }
+  }
+  return JSON.parse(text);
+}
 function criteria(q){
   const parts=[activePhoto],args=[];
   for(const key of ['make','model'])if(q.get(key)){parts.push(key+'=?');args.push(q.get(key));}
@@ -320,8 +337,170 @@ function criteria(q){
   if(q.get('year')){parts.push('substr(date,1,4)=?');args.push(q.get('year'));}
   const month=q.get('month');
   if(month){parts.push(month.length===2?'substr(date,6,2)=?':'substr(date,1,7)=?');args.push(month);}
+  const label=q.get('label');
+  if(label){parts.push('id IN (SELECT media FROM photo_labels WHERE label=?)');args.push(label);}
   if(q.get('collection')){parts.push('id IN (SELECT media FROM stars WHERE collection=?)');args.push(q.get('collection'));}
   return [parts.join(' AND '),args];
+}
+const listLabels=()=>all('SELECT id,name FROM labels ORDER BY name_key');
+const photoLabelFields=`(SELECT json_group_array(json_object('id',l.id,'name',l.name) ORDER BY l.name_key)
+  FROM photo_labels pl JOIN labels l ON l.id=pl.label WHERE pl.media=m.id) labels`;
+const photoRows=rows=>rows.map(row=>({...row,name:path.basename(row.rel),labels:JSON.parse(row.labels)}));
+const validIds=ids=>Array.isArray(ids)&&ids.every(id=>Number.isSafeInteger(id)&&id>0);
+const selectedPhotos=ids=>all(`SELECT id FROM media WHERE ${activePhoto}
+  AND id IN (SELECT value FROM json_each(?))`,ids).map(row=>row.id);
+const collectionNameError='Enter a name with 1–80 characters.';
+const duplicateCollectionError='That collection already exists.';
+const insertCollection=name=>get('INSERT OR IGNORE INTO collections(name) VALUES(?) RETURNING id',name);
+async function addPhotoCollections(req,res){
+  const {photoIds,collectionIds=[],newName=''}=(await body(req,1024*1024))??{};
+  if(!validIds(photoIds)||!photoIds.length||!validIds(collectionIds)){
+    return json(res,{error:'Invalid photo or collection selection.'},400);
+  }
+  if(typeof newName!=='string'||newName.trim().length>80)return json(res,{error:collectionNameError},400);
+  const name=newName.trim(),photos=[...new Set(photoIds)],collections=[...new Set(collectionIds)];
+  if(!collections.length&&!name)return json(res,{error:'Choose a collection or enter a new collection name.'},400);
+  const ids=JSON.stringify(photos);
+  let added;
+  db.exec('BEGIN IMMEDIATE');
+  try{
+    const {count}=get('SELECT count(*) count FROM collections WHERE id IN (SELECT value FROM json_each(?))',JSON.stringify(collections));
+    if(selectedPhotos(ids).length!==photos.length||count!==collections.length){
+      db.exec('ROLLBACK');
+      return json(res,{error:'Some selected photos or collections are no longer available. Make a new selection and try again.'},409);
+    }
+    if(name){
+      const collection=insertCollection(name);
+      if(!collection){
+        db.exec('ROLLBACK');
+        return json(res,{error:duplicateCollectionError},409);
+      }
+      collections.push(collection.id);
+    }
+    added=run(`INSERT OR IGNORE INTO stars(collection,media)
+      SELECT collections.value,photos.value FROM json_each(?) collections CROSS JOIN json_each(?) photos`,
+    JSON.stringify(collections),ids).changes;
+    db.exec('COMMIT');
+  }catch(error){db.exec('ROLLBACK');throw error;}
+  if(added)search.invalidate();
+  return json(res,{added});
+}
+const labelNameError='Enter a label name with 1–80 characters.';
+function validLabelName(input){
+  const name=typeof input==='string'?input.trim().normalize('NFC'):'';
+  return name.length<=80?name:'';
+}
+async function editLabel(req,res,id){
+  if(req.method==='DELETE'){
+    if(!run('DELETE FROM labels WHERE id=?',id).changes)return json(res,{error:'Label unavailable.'},404);
+    search.invalidate();
+    return json(res,{ok:true});
+  }
+  const {name:input}=(await body(req))??{};
+  const name=validLabelName(input);
+  if(!name)return json(res,{error:labelNameError},400);
+  const key=nameKey(name);
+  if(id!==undefined&&!get('SELECT id FROM labels WHERE id=?',id))return json(res,{error:'Label unavailable.'},404);
+  const result=id===undefined?run('INSERT OR IGNORE INTO labels(name,name_key) VALUES(?,?)',name,key)
+    :run('UPDATE OR IGNORE labels SET name=?,name_key=? WHERE id=?',name,key,id);
+  if(!result.changes)return json(res,{error:'That label already exists.'},409);
+  return json(res,{id:id??Number(result.lastInsertRowid),name},id===undefined?201:200);
+}
+function csvFilenames(csv){
+  const text=csv.replace(/^\uFEFF/,'');
+  const row=/(?:"((?:[^"]|"")*)"|([^",\r\n]*))(?:\r\n|\r|\n|$)/y;
+  const filenames=new Map();
+  let offset=0,record=0,first=true;
+  while(offset<text.length){
+    record++;
+    row.lastIndex=offset;
+    const match=row.exec(text);
+    if(!match||match[0].includes('\0'))throw Error(`CSV record ${record} must contain one filename. Enclose filenames with commas or quotes in double quotes and double any quotes inside them.`);
+    offset=row.lastIndex;
+    const [,quoted,plain]=match;
+    const filename=quoted===undefined?plain:quoted.replaceAll('""','"');
+    if(!filename.trim())continue;
+    const isHeader=first&&nameKey(filename.trim())==='filename';
+    first=false;
+    const key=nameKey(filename);
+    if(!isHeader&&!filenames.has(key))filenames.set(key,filename);
+  }
+  if(!filenames.size)throw Error('Add at least one filename to the CSV.');
+  return filenames;
+}
+async function importPhotoLabel(req,res){
+  let input;
+  try{input=await body(req,5*1024*1024);}
+  catch(error){
+    if(error.code==='BODY_TOO_LARGE')return json(res,{error:'Split the CSV into smaller files and import them separately.'},413);
+    if(error instanceof SyntaxError)return json(res,{error:'Choose a valid CSV file.'},400);
+    throw error;
+  }
+  const name=validLabelName(input?.name);
+  if(!name)return json(res,{error:labelNameError},400);
+  if(typeof input.csv!=='string')return json(res,{error:'Choose a CSV file.'},400);
+  let filenames;
+  try{filenames=csvFilenames(input.csv);}
+  catch(error){return json(res,{error:error.message},400);}
+
+  db.exec('BEGIN IMMEDIATE');
+  let result;
+  try{
+    const ids=[],matchedNames=new Set();
+    for(const row of db.prepare(`SELECT id,filename_key(rel) key FROM media WHERE ${activePhoto}`).iterate()){
+      if(!filenames.has(row.key))continue;
+      ids.push(row.id);
+      matchedNames.add(row.key);
+    }
+    let label=null,applied=0;
+    if(ids.length){
+      const key=nameKey(name);
+      label=get('SELECT id,name FROM labels WHERE name_key=?',key)
+        ??get('INSERT INTO labels(name,name_key) VALUES(?,?) RETURNING id,name',name,key);
+      applied=run(`INSERT OR IGNORE INTO photo_labels(media,label)
+        SELECT value,? FROM json_each(?)`,label.id,JSON.stringify(ids)).changes;
+    }
+    const unmatched=[];
+    for(const [key,filename] of filenames)if(!matchedNames.has(key))unmatched.push(filename);
+    result={label,matched:ids.length,applied,unmatched};
+    db.exec('COMMIT');
+  }catch(error){db.exec('ROLLBACK');throw error;}
+  if(result.applied)search.invalidate();
+  return json(res,result);
+}
+async function editPhotoLabels(req,res,summary){
+  const {photoIds,add=[],remove=[]}=(await body(req,1024*1024))??{};
+  if(!validIds(photoIds)||!photoIds.length||!validIds(add)||!validIds(remove))return json(res,{error:'Invalid photo or label selection.'},400);
+  const uniquePhotos=new Set(photoIds);
+  const ids=JSON.stringify([...uniquePhotos]);
+  if(summary){
+    const available=selectedPhotos(ids);
+    const labels=all(`SELECT l.id,l.name,coalesce(assigned.count,0) count FROM labels l LEFT JOIN (
+      SELECT label,count(*) count FROM photo_labels WHERE media IN (SELECT value FROM json_each(?)) GROUP BY label
+    ) assigned ON assigned.label=l.id ORDER BY l.name_key`,JSON.stringify(available));
+    return json(res,{photoIds:available,labels});
+  }
+  const added=new Set(add),removed=new Set(remove);
+  if([...removed].some(id=>added.has(id)))return json(res,{error:'A label can only be added or removed in one batch.'},400);
+  let changed;
+  db.exec('BEGIN IMMEDIATE');
+  try{
+    const available=selectedPhotos(ids);
+    const wanted=[...added,...removed];
+    const {count}=get('SELECT count(*) count FROM labels WHERE id IN (SELECT value FROM json_each(?))',JSON.stringify(wanted));
+    if(available.length!==uniquePhotos.size||count!==wanted.length){
+      db.exec('ROLLBACK');
+      return json(res,{error:'Some photos or labels are no longer available. Reopen Edit labels and try again.'},409);
+    }
+    const inserted=run(`INSERT OR IGNORE INTO photo_labels(media,label)
+      SELECT photos.value,labels.value FROM json_each(?) photos CROSS JOIN json_each(?) labels`,ids,JSON.stringify([...added]));
+    const deleted=run(`DELETE FROM photo_labels WHERE media IN (SELECT value FROM json_each(?))
+      AND label IN (SELECT value FROM json_each(?))`,ids,JSON.stringify([...removed]));
+    changed=inserted.changes||deleted.changes;
+    db.exec('COMMIT');
+  }catch(error){db.exec('ROLLBACK');throw error;}
+  if(changed)search.invalidate();
+  return json(res,{ok:true});
 }
 let changingBin=false,buildingExports=0;
 const binCount=()=>get('SELECT COUNT(*) n FROM media WHERE bin_state IS NOT NULL').n;
@@ -407,7 +586,7 @@ async function serve(req,res){
     const months=all('SELECT DISTINCT substr(date,1,7) val FROM media NOT INDEXED WHERE '+activePhoto+' ORDER BY val DESC').map(x=>x.val);
     const makes=all("SELECT DISTINCT make FROM media NOT INDEXED WHERE "+activePhoto+" AND make<>'' ORDER BY make").map(x=>x.make);
     const models=all("SELECT DISTINCT model FROM media NOT INDEXED WHERE "+activePhoto+" AND model<>'' ORDER BY model").map(x=>x.model);
-    return json(res,{collections:rows,count,binCount:binCount(),search:search.status(),cameras,previewNamespace:namespace,videos,months,makes,models,...inboxStatus(),inbox,folder:photos,catalog});
+    return json(res,{collections:rows,count,binCount:binCount(),search:search.status(),cameras,labels:listLabels(),previewNamespace:namespace,videos,months,makes,models,...inboxStatus(),inbox,folder:photos,catalog});
   }
   if(p==='/api/bin' && req.method==='GET'){
     const total=binCount();
@@ -461,27 +640,42 @@ async function serve(req,res){
     search.retry();
     return json(res,search.status(),202);
   }
+  if(p==='/api/labels'&&req.method==='GET')return json(res,listLabels());
+  if(p==='/api/labels'&&req.method==='POST')return editLabel(req,res);
+  if(p==='/api/labels/import'&&req.method==='POST')return importPhotoLabel(req,res);
+  const labelRoute=/^\/api\/labels\/([1-9]\d*)$/.exec(p);
+  if(labelRoute&&['PATCH','DELETE'].includes(req.method))return editLabel(req,res,Number(labelRoute[1]));
+  if(['/api/photo-labels','/api/photo-labels/summary'].includes(p)&&req.method==='POST'){
+    return editPhotoLabels(req,res,p.endsWith('/summary'));
+  }
   if(p==='/api/photos'){
     const grid=q.get('view')==='grid';
     const pageSize=Number(q.get('pageSize'));
-    const limit=grid?([50,100,200,300].includes(pageSize)?pageSize:200):60;
+    const limit=grid?([50,100,200,300,500,750,1000,1500,2000].includes(pageSize)?pageSize:200):60;
     const gridOffset=(index,total)=>Math.floor(Math.min(index,Math.max(0,total-1))/limit)*limit;
     const query=(q.get('query')||'').trim();
     if(query.length>300)return json(res,{error:'Use 300 characters or fewer.'},400);
     const byFilename=Boolean(query)&&q.get('searchBy')==='filename';
-    const [filters,args]=criteria(q);
-    const where=byFilename?filters+' AND instr(filename_key(rel),?)>0':filters;
-    if(byFilename)args.push(nameKey(query));
-    if(query&&!byFilename){
+    const byLabel=Boolean(query)&&q.get('searchBy')==='label';
+    let [where,args]=criteria(q);
+    if(byFilename){
+      where+=' AND instr(filename_key(rel),?)>0';
+      args.push(nameKey(query));
+    }
+    if(byLabel){
+      where+=' AND id IN (SELECT pl.media FROM labels l JOIN photo_labels pl ON pl.label=l.id WHERE instr(l.name_key,?)>0)';
+      args.push(nameKey(query));
+    }
+    if(query&&!byFilename&&!byLabel){
       if(!search.configured())return json(res,{error:'Install the local search dependencies first.'},503);
       const {ids,snapshot}=await search.rank(query,where,args,q.get('snapshot'));
       const focus=Math.max(0,ids.indexOf(Number(q.get('focus'))));
       const requestedOffset=Math.max(0,Math.trunc(Number(q.get('offset')))||0);
       const offset=grid?gridOffset(q.has('focus')?focus:requestedOffset,ids.length)
         :q.has('focus')?Math.max(0,focus-10):Math.min(Math.max(0,ids.length-1),requestedOffset);
-      const rows=all(`SELECT m.*,EXISTS(SELECT 1 FROM stars WHERE media=m.id AND collection=?) starred
+      const rows=all(`SELECT m.*,EXISTS(SELECT 1 FROM stars WHERE media=m.id AND collection=?) starred,${photoLabelFields}
         FROM json_each(?) page JOIN media m ON m.id=page.value ORDER BY page.key`,q.get('active')||1,JSON.stringify(ids.slice(offset,offset+limit)));
-      return json(res,{total:ids.length,snapshot,offset,focus,modelReady:search.modelReady(),rows:rows.map(x=>({...x,name:path.basename(x.rel)}))});
+      return json(res,{total:ids.length,snapshot,offset,focus,modelReady:search.modelReady(),rows:photoRows(rows)});
     }
     const total=get('SELECT COUNT(*) n FROM media NOT INDEXED WHERE '+where,...args).n;
     const asc=q.get('sort')==='oldest',direction=asc?'ASC':'DESC';
@@ -492,15 +686,19 @@ async function serve(req,res){
       if(favorite){const op=asc?'<':'>';focus=get('SELECT COUNT(*) n FROM media NOT INDEXED WHERE '+where+' AND (date,id) '+op+' (?,?)',...args,favorite.date,favorite.id).n;offset=Math.max(0,focus-10);}
     }
     if(grid)offset=gridOffset(q.has('focus')?focus:offset,total);
-    const rows=all('SELECT id,rel,date,make,model,w,h,aperture,exposure,iso,focal,bytes,EXISTS(SELECT 1 FROM stars WHERE media=m.id AND collection=?) starred FROM media m WHERE '+where+' ORDER BY date '+direction+',id '+direction+' LIMIT ? OFFSET ?',q.get('active')||1,...args,limit,offset);
-    return json(res,{total,offset,focus,rows:rows.map(x=>({...x,name:path.basename(x.rel)}))});
+    else offset=Math.min(offset,Math.max(0,total-1));
+    const rows=all(`SELECT id,rel,date,make,model,w,h,aperture,exposure,iso,focal,bytes,
+      EXISTS(SELECT 1 FROM stars WHERE media=m.id AND collection=?) starred,${photoLabelFields}
+      FROM media m WHERE ${where} ORDER BY date ${direction},id ${direction} LIMIT ? OFFSET ?`,q.get('active')||1,...args,limit,offset);
+    return json(res,{total,offset,focus,rows:photoRows(rows)});
   }
   if(p==='/api/collections' && req.method==='POST'){
     const name=String((await body(req)).name||'').trim();
-    if(!name||name.length>80)return json(res,{error:'Enter a name with 1–80 characters.'},400);
-    if(get('SELECT id FROM collections WHERE name=?',name))return json(res,{error:'That collection already exists.'},409);
-    return json(res,{id:Number(run('INSERT INTO collections(name) VALUES(?)',name).lastInsertRowid)});
+    if(!name||name.length>80)return json(res,{error:collectionNameError},400);
+    const collection=insertCollection(name);
+    return collection?json(res,collection):json(res,{error:duplicateCollectionError},409);
   }
+  if(p==='/api/photo-collections'&&req.method==='POST')return addPhotoCollections(req,res);
   if(p==='/api/star' && req.method==='POST'){
     const {collection,id,starred}=await body(req);
     if(!get('SELECT id FROM collections WHERE id=?',collection)||!get('SELECT id FROM media WHERE id=? AND '+activePhoto,id))return json(res,{error:'Photo or collection unavailable'},404);

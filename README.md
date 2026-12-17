@@ -85,7 +85,13 @@ Use **← / →** to move between photos, **S** to toggle the current photo in t
 
 Browsing previews are prepared in the background for existing photos at startup and for new photos during import. On Windows, previews are cached per library under `%LOCALAPPDATA%\ConnysPhotoManager\previews`. The cache can be deleted with the server stopped and will rebuild as you browse and during background processing.
 
-Use **+** beside the active collection to create a collection. Use the camera, year, and month filters to narrow the library. Open **Collections** to review a collection and use **Export originals** to download the full-resolution originals in a single ZIP with no subfolders. Photos with duplicate filenames receive a numeric suffix. ZIP creation temporarily uses disk space in the library cache.
+Use **+** beside the active collection to create a collection. Use the camera, year, and month filters to narrow the library. Choose a label from **All labels** to show only photos with that label. Open **Collections** to review a collection and use **Export originals** to download the full-resolution originals in a single ZIP with no subfolders. Photos with duplicate filenames receive a numeric suffix. ZIP creation temporarily uses disk space in the library cache.
+
+In **Grid**, click photos to select or deselect them, Shift-click to select a range on the current page, and double-click to open **Loupe**. With a tile focused, use **Space** to select it or **Enter** to open it. Selections carry across grid pages. Choose **Edit labels** to add or remove labels on the selected photos, or use the same button in Loupe for the current photo.
+
+Use **Manage labels** to create, rename, or delete catalog labels. To find labeled photos, choose **Label** in the search menu and enter all or part of a label name. Label search ignores capitalization and respects your current filters and collection.
+
+To label photos in bulk, open **Manage labels → Import labels from CSV**, enter a new or existing label name, choose the UTF-8 CSV, and select **Apply label**. Use one full filename per row, including the extension. You can include a `filename` header. Put filenames containing commas or quotes in double quotes and double any quotes inside them. The import ignores capitalization, applies the label to every matching photo outside the Bin, and lists filenames it could not match.
 
 ## Delete photos
 

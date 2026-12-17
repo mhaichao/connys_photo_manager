@@ -107,6 +107,55 @@ test('a split library keeps its catalog and survives failed and interrupted impo
   assert.equal((await byFilename(path.join('1998','07'))).total,0);
   assert.equal((await byFilename('%')).total,0);
   assert.equal((await request('photos?query=family')).status,503);
+
+  const photoIds=initial.map(row=>row.id);
+  const shared=await api('labels',{name:'  Café trips  '});
+  const personal=await api('labels',{name:'Favorites'});
+  assert.equal(shared.name,'Café trips');
+  const byLabel=(query,filters={})=>api('photos?'+new URLSearchParams({searchBy:'label',query,...filters}));
+  const filterLabel=(id,filters={})=>api('photos?'+new URLSearchParams({label:id,...filters}));
+  const createDuplicate=await request('labels',{method:'POST',body:JSON.stringify({name:'CAFE\u0301 TRIPS'})});
+  assert.equal(createDuplicate.status,409);
+  const invalidBatch=await request('photo-labels',{method:'POST',body:JSON.stringify({photoIds:[photoIds[0],999],add:[shared.id]})});
+  assert.equal(invalidBatch.status,409);
+  assert.equal((await byLabel('trips')).total,0);
+  await api('photo-labels',{photoIds,add:[shared.id]});
+  await api('photo-labels',{photoIds:[photoIds[0]],add:[shared.id,personal.id]});
+  assert.deepEqual((await api('photo-labels/summary',{photoIds})).labels,[{...shared,count:2},{...personal,count:1}]);
+  assert.deepEqual((await byLabel('CAFE\u0301',{sort:'oldest'})).rows.map(row=>row.labels),[[shared,personal],[shared]]);
+  assert.deepEqual((await byLabel('trips',{collection:'1',year:'1998'})).rows.map(row=>row.id),[photoIds[0]]);
+  assert.equal((await byLabel('trips',{collection:'1',year:'2003'})).total,0);
+  assert.deepEqual((await api('state')).labels,[shared,personal]);
+  assert.deepEqual((await filterLabel(personal.id)).rows.map(row=>row.id),[photoIds[0]]);
+  assert.deepEqual((await filterLabel(shared.id,{collection:'1',year:'1998',month:'07'})).rows.map(row=>row.id),[photoIds[0]]);
+  assert.equal((await byFilename('invalid',{label:personal.id})).total,0);
+  assert.deepEqual((await byLabel('trips',{label:personal.id})).rows.map(row=>row.id),[photoIds[0]]);
+  await api('photo-labels',{photoIds:[photoIds[0]],remove:[personal.id]});
+  assert.equal((await byLabel('favorites')).total,0);
+  assert.equal((await filterLabel(personal.id)).total,0);
+
+  await t.test('grid selections can be added to existing and new collections in one batch',async()=>{
+    const {id:existing}=await api('collections',{name:'Family picks'});
+    const assign=batch=>api('photo-collections',batch);
+    const rejectBatch=async(batch,status)=>assert.equal((await request('photo-collections',{
+      method:'POST',body:JSON.stringify(batch)
+    })).status,status);
+    await rejectBatch({photoIds,collectionIds:[]},400);
+    await rejectBatch({photoIds:[photoIds[0],999],collectionIds:[existing],newName:'Missing photo'},409);
+    await rejectBatch({photoIds,collectionIds:[existing,999],newName:'Missing collection'},409);
+    await rejectBatch({photoIds,collectionIds:[existing],newName:'family picks'},409);
+    assert.deepEqual((await api('state')).collections.map(({name,count})=>[name,count]),[['My selects',1],['Family picks',0]]);
+
+    assert.deepEqual(await assign({photoIds:[...photoIds,photoIds[0]],collectionIds:[existing,existing],newName:'  Vacation picks  '}),{added:4});
+    const {collections}=await api('state');
+    const created=collections.find(({name})=>name==='Vacation picks');
+    assert.equal(created.count,2);
+    for(const id of [existing,created.id]){
+      const {rows}=await api('photos?view=grid&sort=oldest&collection='+id+'&active='+id);
+      assert.deepEqual(rows.map(row=>[row.id,row.starred]),photoIds.map(photoId=>[photoId,1]));
+    }
+    assert.deepEqual(await assign({photoIds,collectionIds:[existing,created.id]}),{added:0});
+  });
   await stop();
 
   const legacy=new DatabaseSync(catalog);
@@ -134,6 +183,7 @@ test('a split library keeps its catalog and survives failed and interrupted impo
   await fs.writeFile(interrupted,interruptedPhoto);
   assert.equal((await start(preload)).search.idleMinutes,30);
   assert.deepEqual((await api('photos?collection=1')).rows.map(row=>row.id),[initial[0].id]);
+  assert.deepEqual((await byLabel('trips',{sort:'oldest'})).rows.map(row=>row.id),photoIds);
   await api('inbox/process',{});
   await until(()=>fs.stat(marker).catch(()=>null));
   assert.deepEqual(await api('inbox/status'),{
@@ -217,6 +267,74 @@ test('a split library keeps its catalog and survives failed and interrupted impo
   assert.equal((await api('state')).count,countAfterFirstPass);
   assert.deepEqual(await fs.readdir(folder),[]);
   assert.deepEqual((await fs.readdir(duplicates)).sort(),['1998-07-22 family.jpg','Renamed.jpg']);
+
+  assert.equal((await request('labels/'+shared.id,{method:'PATCH',body:JSON.stringify({name:'Vacations'})})).status,200);
+  assert.equal((await byLabel('trips')).total,0);
+  assert.deepEqual((await filterLabel(shared.id,{sort:'oldest'})).rows.map(row=>row.id),photoIds);
+  await api('bin/move',{id:photoIds[1]});
+  assert.equal((await byLabel('vacation')).total,1);
+  await api('bin/restore',{id:photoIds[1]});
+  assert.equal((await byLabel('vacation')).total,2);
+  await api('bin/move',{id:photoIds[1]});
+  assert.equal((await api('bin/empty',{confirm:true})).deleted,1);
+  assert.equal((await request('labels/'+shared.id,{method:'DELETE'})).status,200);
+  assert.deepEqual(await api('labels'),[personal]);
+  assert.equal((await filterLabel(shared.id)).total,0);
+  assert.deepEqual((await api('photos?focus='+photoIds[0])).rows.find(row=>row.id===photoIds[0]).labels,[]);
+
+  await t.test('CSV imports apply one label to every matching photo',async()=>{
+    const filename='Together, Café.jpg';
+    const first=path.join(inbox,filename),second=path.join(folder,filename);
+    await fs.writeFile(first,Buffer.concat([photo,Buffer.from('first CSV fixture')]));
+    await fs.writeFile(second,Buffer.concat([photo,Buffer.from('second CSV fixture')]));
+    const firstDate=new Date('2006-06-06T12:00:00Z'),secondDate=new Date('2007-07-07T12:00:00Z');
+    await fs.utimes(first,firstDate,firstDate);
+    await fs.utimes(second,secondDate,secondDate);
+    assert.equal((await processInbox()).inboxProgress.imported,2);
+    const matching=(await byFilename('Together, Café.jpg')).rows;
+    assert.deepEqual(matching.map(row=>row.name),[filename,filename]);
+    await api('photo-labels',{photoIds:[matching[0].id],add:[personal.id]});
+    const importCsv=(name,csv)=>api('labels/import',{name,csv});
+
+    const malformed=await request('labels/import',{method:'POST',body:JSON.stringify({
+      name:'Invalid CSV',csv:'"'+filename+'"\nlabel,another.jpg'
+    })});
+    assert.equal(malformed.status,400);
+    assert.match((await malformed.json()).error,/record 2/);
+    assert.deepEqual(await api('labels'),[personal]);
+    assert.deepEqual(await importCsv('Unmatched','filename\nTogether'),{
+      label:null,matched:0,applied:0,unmatched:['Together']
+    });
+    assert.deepEqual(await api('labels'),[personal]);
+
+    const csv='\uFEFFfilename\r\n"TOGETHER, CAFE\u0301.JPG"\r\n"'+filename+'"\r\n\r\nMissing.jpg\r\n"quote"".jpg"';
+    const {label,matched,applied,unmatched}=await importCsv('  Reunion  ',csv);
+    assert.equal(label.name,'Reunion');
+    assert.deepEqual({matched,applied,unmatched},{matched:2,applied:2,unmatched:['Missing.jpg','quote".jpg']});
+    assert.deepEqual((await byLabel('Reunion')).rows.map(row=>row.labels),[[personal,label],[label]]);
+    assert.deepEqual(await importCsv('reunion','"'+filename+'"'),{label,matched:2,applied:0,unmatched:[]});
+    await api('bin/move',{id:matching[0].id});
+    assert.deepEqual(await importCsv('Reunion','"'+filename+'"'),{label,matched:1,applied:0,unmatched:[]});
+  });
+
+  await t.test('the photo grid supports pages up to 2,000 photos',async()=>{
+    const db=new DatabaseSync(catalog);
+    try{
+      db.exec(`WITH RECURSIVE fixture(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM fixture WHERE n<2001)
+        INSERT INTO media(rel,date,video) SELECT 'grid-page-fixture-'||n||'.jpg','2025-01-01',0 FROM fixture`);
+    }finally{db.close();}
+
+    const gridPage=(pageSize,offset='0')=>byFilename('grid-page-fixture-',{view:'grid',pageSize,offset,sort:'oldest'});
+    for(const size of [500,750,1000,1500,2000]){
+      const page=await gridPage(size);
+      assert.equal(page.total,2001);
+      assert.equal(page.rows.length,size);
+    }
+    const next=await gridPage(2000,'2000');
+    assert.equal(next.offset,2000);
+    assert.deepEqual(next.rows.map(row=>row.name),['grid-page-fixture-2001.jpg']);
+    assert.equal((await gridPage(2001)).rows.length,200);
+  });
 });
 
 test('the ranking worker honors filters, snapshots and compatible vectors',async t=>{
@@ -228,9 +346,13 @@ test('the ranking worker honors filters, snapshots and compatible vectors',async
     values.forEach((value,i)=>buffer.writeFloatLE(value,i*4));
     return buffer;
   };
-  db.exec(`CREATE TABLE media(id INTEGER PRIMARY KEY,video INTEGER,bin_state TEXT);
-    INSERT INTO media VALUES(1,0,NULL),(2,0,NULL),(3,0,'binned'),(4,0,NULL),(5,0,NULL);
-    CREATE TABLE photo_embeddings(seq INTEGER PRIMARY KEY,media_id INTEGER,model TEXT,vector BLOB);`);
+  db.exec(`CREATE TABLE media(id INTEGER PRIMARY KEY,video INTEGER,bin_state TEXT,make TEXT,model TEXT,date TEXT);
+    INSERT INTO media VALUES
+      (1,0,NULL,'Example','Camera A','2025-07-02'),(2,0,NULL,'Example','Camera B','2025-07-03'),
+      (3,0,'binned','Example','Camera A','2025-07-04'),(4,0,NULL,'Example','Camera A','2025-07-05'),
+      (5,0,NULL,'Example','Camera A','2025-07-06');
+    CREATE TABLE photo_embeddings(seq INTEGER PRIMARY KEY,media_id INTEGER,model TEXT,vector BLOB,UNIQUE(model,media_id));
+    CREATE INDEX embeddings_by_sequence ON photo_embeddings(model,seq);`);
   const insert=db.prepare("INSERT INTO photo_embeddings VALUES(?,?,'test',?)");
   insert.run(1,1,vector(0.5,0.5));
   insert.run(2,2,vector(1,0));
@@ -240,7 +362,15 @@ test('the ranking worker honors filters, snapshots and compatible vectors',async
   db.close();
   const worker=new Worker(new URL('../semantic-ranker.mjs',import.meta.url),{workerData:catalog});
   t.after(async()=>{await worker.terminate();await fs.rm(scratch,{recursive:true,force:true});});
-  const response=once(worker,'message');
-  worker.postMessage({request:1,model:'test',where:'video=? AND bin_state IS NULL',args:[0],snapshot:4,vector:vector(1,0)});
-  assert.deepEqual((await response)[0],{request:1,ids:[2,1]});
+  const active='video=0 AND bin_state IS NULL';
+  async function rank(request,where,args,snapshot){
+    const response=once(worker,'message');
+    worker.postMessage({request,model:'test',where,args,snapshot,vector:vector(1,0)});
+    return (await response)[0];
+  }
+  assert.deepEqual(await rank(1,active,[],4),{request:1,ids:[2,1]});
+  const filter=active+" AND coalesce(make,'')=? AND coalesce(model,'')=? AND substr(date,1,4)=? AND substr(date,6,2)=?";
+  const args=['Example','Camera A','2025','07'];
+  assert.deepEqual(await rank(2,filter,args,4),{request:2,ids:[1]});
+  assert.deepEqual(await rank(3,filter,args,5),{request:3,ids:[5,1]});
 });
