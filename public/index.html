@@ -4,11 +4,11 @@
 <form id="searchForm" role="search"><label class="pick"><select id="searchBy" aria-label="Search by"><option value="description">Description</option><option value="filename">Filename</option><option value="label">Label</option></select><i data-i="down"></i></label><input id="query" type="search" maxlength="300" placeholder="Describe a photo, e.g. a dog at the beach" aria-label="Photo search query"><button class="action" type="submit">Search</button><button type="button" id="clearSearch" hidden>Clear</button><span id="searchStatus" role="status"></span><button type="button" id="retrySearch" hidden>Retry indexing</button></form>
 <section class="toolbar"><div class="filterGroup"><span class="filters"><i data-i="filter"></i>Filters</span><label class="pick"><select id="camera" aria-label="Camera maker and model"></select><i data-i="down"></i></label><label class="pick"><select id="year" aria-label="Capture year"></select><i data-i="down"></i></label><label class="pick"><select id="month" aria-label="Capture month"></select><i data-i="down"></i></label><label class="pick"><select id="label" aria-label="Filter by label"><option value="">All labels</option></select><i data-i="down"></i></label><span id="filterStatus" role="status"></span></div>
 <div class="viewControls"><button class="action" id="manageLabels" type="button" aria-haspopup="dialog" aria-controls="labelsDialog"><i data-i="label"></i>Manage labels</button><label class="pick" id="photoOrder" hidden><select id="sort" aria-label="Sort by capture date"><option value="newest">Newest first</option><option value="oldest">Oldest first</option></select><i data-i="down"></i></label><div class="modes"><button id="loupe" class="selected"><i data-i="focus"></i>Loupe</button><button id="grid"><i data-i="grid"></i>Grid</button></div></div></section>
-<div id="collectionBar" hidden><label>Viewing <select id="viewCollection" aria-label="Collection to view"></select></label><a id="export" class="action"><i data-i="download"></i>Export originals</a></div>
+<div id="collectionBar" hidden><label>Viewing <select id="viewCollection" aria-label="Collection to view"></select></label><div class="viewControls"><button class="action" id="manageCollections" type="button" aria-haspopup="dialog" aria-controls="collectionsDialog"><i data-i="layers"></i>Manage collections</button><a id="export" class="action"><i data-i="download"></i>Export originals</a></div></div>
 <div id="browserLayout">
 <div id="photoBrowser">
 <div id="workspace"><div id="stage"><div id="canvas"><img id="hero" alt=""><div class="stageShade"></div><span class="counter" id="counter"></span><button id="expand" class="float" title="Full screen" aria-label="Full screen"><i data-i="expand"></i></button><button class="arrow prev" id="prev" title="Previous photo (←)" aria-label="Previous photo"><i data-i="left"></i></button><button class="arrow next" id="next" title="Next photo (→)" aria-label="Next photo"><i data-i="right"></i></button><div class="caption"><div><div class="onimage"><span class="line"></span> CURRENT PHOTO</div><strong id="filename"></strong></div><button id="fit" title="Toggle fit or fill" hidden><i data-i="focus"></i><span>Fit</span></button></div></div></div>
-<aside><div class="panelHead"><i data-i="info"></i><h2>Photo details</h2></div><section class="camera"><small>CAMERA</small><div class="cameraInfo"><div class="cameraIcon"><i data-i="camera"></i></div><div><strong id="cam"></strong><div id="maker"></div></div></div><div id="specs"></div></section><section class="file"><small>FILE INFORMATION</small><dl id="details"></dl></section><section class="photoLabels" aria-label="Photo labels"><div id="loupeLabels" class="labelChips"></div><button class="action" id="editPhotoLabels" type="button" aria-haspopup="dialog" aria-controls="labelsDialog"><i data-i="label"></i>Edit labels</button></section><section class="starbox"><button class="primary" id="star"><i data-i="star"></i><span>Star photo</span><kbd>S</kbd></button><button class="action" id="moveToBin" aria-keyshortcuts="Delete"><i data-i="bin"></i>Move to Bin<kbd>Del</kbd></button></section></aside></div>
+<aside><div class="panelHead"><i data-i="info"></i><h2>Photo details</h2></div><section class="camera"><small>CAMERA</small><div class="cameraInfo"><div class="cameraIcon"><i data-i="camera"></i></div><div><strong id="cam"></strong><div id="maker"></div></div></div><div id="specs"></div></section><section class="file"><small>FILE INFORMATION</small><dl id="details"></dl></section><section class="photoLabels" aria-label="Photo labels"><div id="loupeLabels" class="labelChips"></div><button class="action" id="editPhotoLabels" type="button" aria-haspopup="dialog" aria-controls="labelsDialog"><i data-i="label"></i>Edit labels</button></section><section class="starbox"><button class="primary" id="star"><i data-i="star"></i><span>Star photo</span><kbd>S</kbd></button><button class="action" id="removePhotoFromCollection" type="button" hidden>Remove from collection</button><button class="action" id="moveToBin" aria-keyshortcuts="Delete"><i data-i="bin"></i>Move to Bin<kbd>Del</kbd></button></section></aside></div>
 <section id="film"><div class="filmHead"><div><i data-i="film"></i><h2>Filmstrip</h2><span id="total"></span></div></div><div id="strip"></div></section>
 <div id="gridSelection" hidden>
   <span id="selectionCount" role="status"></span>
@@ -16,6 +16,7 @@
   <button class="action" id="clearSelection" type="button">Clear selection</button>
   <button class="primary" id="editSelectedLabels" type="button" aria-haspopup="dialog" aria-controls="labelsDialog"><i data-i="label"></i>Edit labels</button>
   <button class="action" id="addSelectedToCollections" type="button" aria-haspopup="dialog" aria-controls="addToCollectionsDialog"><i data-i="layers"></i>Add to collections</button>
+  <button class="action" id="removeSelectedFromCollection" type="button" hidden>Remove from collection</button>
 </div>
 <div id="gridview" role="group" aria-label="Photos. Click or press Space to select. Double-click or press Enter to open Loupe." hidden></div><div id="pager" hidden><button id="backPage">Previous page</button><span></span><button id="nextPage">Next page</button></div><div id="empty" hidden><i data-i="library"></i><h2>No photos here yet</h2><p></p></div>
 </div>
@@ -95,7 +96,7 @@
   <h2 id="labelsTitle"></h2>
   <p id="labelContext" hidden></p>
   <fieldset id="labelControls">
-    <form id="createLabel">
+    <form class="catalogCreate" id="createLabel">
       <label for="labelName">New label name</label>
       <div><input id="labelName" maxlength="80" required><button class="action">Create label</button></div>
     </form>
@@ -116,7 +117,7 @@
           <pre></pre>
         </details>
       </details>
-      <ul id="labelList" aria-label="Library labels"></ul>
+      <ul class="catalogList" id="labelList" aria-label="Library labels"></ul>
       <form id="confirmLabelDelete" hidden>
         <p id="labelDeleteMessage"></p>
         <button class="action" id="cancelLabelDelete" type="button">Cancel</button>
@@ -130,6 +131,26 @@
     </form>
   </fieldset>
   <p id="labelStatus" role="status"></p>
+</dialog>
+<dialog id="collectionsDialog" aria-labelledby="collectionsTitle">
+  <form method="dialog"><button class="close" aria-label="Close Manage collections">×</button></form>
+  <h2 id="collectionsTitle">Manage collections</h2>
+  <fieldset class="assignmentControls" id="collectionManagerControls">
+    <div id="collectionManagerList">
+      <form class="catalogCreate" id="createManagedCollection">
+        <label for="managedCollectionName">New collection name</label>
+        <div><input id="managedCollectionName" maxlength="80" required><button class="action">Create collection</button></div>
+      </form>
+      <ul class="catalogList" id="collectionList" aria-label="Library collections"></ul>
+      <p id="lastCollectionHint" hidden>Create another collection before deleting the last one.</p>
+    </div>
+    <form id="confirmCollectionDelete" hidden>
+      <p id="collectionDeleteMessage"></p>
+      <button class="action" id="cancelCollectionDelete" type="button">Cancel</button>
+      <button class="action danger">Delete collection</button>
+    </form>
+  </fieldset>
+  <p id="collectionManagerStatus" role="status"></p>
 </dialog>
 <dialog id="addToCollectionsDialog" aria-labelledby="addToCollectionsTitle" aria-describedby="collectionSelectionCount">
   <form method="dialog"><button class="close" aria-label="Close Add to collections">×</button></form>

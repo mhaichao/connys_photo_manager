@@ -40,8 +40,9 @@ $('sort').value=params.sort;
 const dialog=$('dialog');
 const binDialog=$('binDialog');
 const labelsDialog=$('labelsDialog');
+const collectionsDialog=$('collectionsDialog');
 const addToCollectionsDialog=$('addToCollectionsDialog');
-let movingToBin=false,binBusy=false,binOffset=0;
+let movingToBin=false,removingFromCollection=false,binBusy=false,binOffset=0;
 let loadingPhotos=false,renderedPhoto=null;
 let searchError='';
 let timer;
@@ -115,7 +116,10 @@ async function refresh(){
  $('binCount').hidden=!state.binCount;
  $('binCount').textContent=state.binCount.toLocaleString();
  renderSearchStatus();
- if(!state.collections.some(c=>c.id===active))active=state.collections[0].id;
+ if(!state.collections.some(c=>c.id===active)){
+   active=state.collections[0].id;
+   localStorage.active=active;
+ }
  if(!state.collections.some(c=>c.id===viewCol))viewCol=active;
  opts($('active'),state.collections.map(c=>[c.name,c.id]),active);
  opts($('viewCollection'),state.collections.map(c=>[c.name+' ('+c.count+')',c.id]),viewCol);
@@ -142,8 +146,11 @@ function displayedPhoto(){
  if(!loadingPhotos&&mode==='loupe'&&renderedPhoto?.view===photoView()&&renderedPhoto.photo.id===items.get(pos)?.id)return renderedPhoto.photo;
 }
 function syncPhotoActions(){
- $('moveToBin').disabled=movingToBin||!displayedPhoto();
- $('editPhotoLabels').disabled=!displayedPhoto();
+ const photo=displayedPhoto();
+ $('moveToBin').disabled=movingToBin||!photo;
+ $('editPhotoLabels').disabled=!photo;
+ $('removePhotoFromCollection').hidden=!collections;
+ $('removePhotoFromCollection').disabled=removingFromCollection||!photo;
 }
 async function moveToBin(){
  const photo=displayedPhoto();
@@ -459,6 +466,8 @@ function syncGridSelection(){
  if($('selectionCount').textContent!==message)$('selectionCount').textContent=message;
  $('editSelectedLabels').disabled=loadingPhotos||!count;
  $('addSelectedToCollections').disabled=loadingPhotos||!count;
+ $('removeSelectedFromCollection').hidden=!collections;
+ $('removeSelectedFromCollection').disabled=loadingPhotos||removingFromCollection||!count;
  $('clearSelection').disabled=!count;
  $('selectPage').disabled=loadingPhotos||![...items.values()].some(photo=>!selectedIds.has(photo.id));
  for(const tile of $('gridview').children){
@@ -541,6 +550,34 @@ async function toggleStar(){
    render();
  }finally{busyStar=false;}
 }
+async function removeFromViewedCollection(photoIds){
+ if(!collections||!photoIds.length||removingFromCollection)return;
+ const collectionId=viewCol;
+ const name=state.collections.find(({id})=>id===collectionId).name;
+ removingFromCollection=true;
+ syncPhotoActions();
+ syncGridSelection();
+ try{
+   const {removed}=await post('photo-collections/remove',{collectionId,photoIds});
+   await refresh();
+   if(collections&&collectionId===viewCol){
+     for(const id of photoIds)selectedIds.delete(id);
+     rangeStart=null;
+     snapshot=null;
+     await reloadCurrent();
+   }
+   toast(removed?'Removed '+photoCount(removed)+' from “'+name+'”.':'Those photos are already out of “'+name+'”.');
+ }finally{
+   removingFromCollection=false;
+   syncPhotoActions();
+   syncGridSelection();
+ }
+}
+$('removePhotoFromCollection').onclick=safe(()=>{
+ const photo=displayedPhoto();
+ if(photo)return removeFromViewedCollection([photo.id]);
+});
+$('removeSelectedFromCollection').onclick=safe(()=>removeFromViewedCollection([...selectedIds]));
 function show(html){$('modalBody').innerHTML=html;dialog.showModal();}
 let labelTarget=null,labelRows=[],labelsBusy=false;
 const labelChanges=new Map();
@@ -561,23 +598,8 @@ async function runLabelAction(action,status=$('labelStatus')){
 }
 function renderLabelManager(){
  const list=$('labelList');
- list.replaceChildren(...labelRows.map(label=>{
-   const item=document.createElement('li'),form=document.createElement('form');
-   const input=document.createElement('input');
-   input.value=label.name;
-   input.required=true;
-   input.maxLength=80;
-   input.setAttribute('aria-label','Name for '+label.name);
-   const save=document.createElement('button');
-   save.className='action';
-   save.textContent='Rename';
-   save.setAttribute('aria-label','Rename '+label.name);
-   save.disabled=true;
-   input.oninput=()=>{save.disabled=input.value.trim()===label.name;};
-   form.onsubmit=async e=>{
-     e.preventDefault();
-     if(save.disabled)return;
-     const name=input.value;
+ list.replaceChildren(...labelRows.map(label=>catalogRow(label,{
+   rename:async name=>{
      if(await runLabelAction(async()=>{
        const updated=await send('PATCH','labels/'+label.id,{name});
        labelRows=labelRows.map(row=>row.id===label.id?updated:row);
@@ -587,22 +609,43 @@ function renderLabelManager(){
        $('labelStatus').textContent='Renamed label to “'+updated.name+'”.';
        await reloadCurrent(displayedPhoto()?.id);
      }))$('labelName').focus();
-   };
-   const remove=document.createElement('button');
-   remove.type='button';
-   remove.className='action';
-   remove.textContent='Delete';
-   remove.setAttribute('aria-label','Delete '+label.name);
-   remove.onclick=()=>confirmLabelDelete(label,remove);
-   form.append(input,save,remove);
-   item.append(form);
-   return item;
- }));
+   },
+   remove:trigger=>confirmLabelDelete(label,trigger)
+ })));
  if(!labelRows.length){
    const item=document.createElement('li');
    item.textContent='No labels yet.';
    list.append(item);
  }
+}
+function catalogRow({name},{rename,remove,inputId}){
+ const item=document.createElement('li'),form=document.createElement('form');
+ const input=document.createElement('input');
+ if(inputId)input.id=inputId;
+ input.value=name;
+ input.required=true;
+ input.maxLength=80;
+ input.setAttribute('aria-label','Name for '+name);
+ const save=document.createElement('button');
+ save.className='action';
+ save.textContent='Rename';
+ save.setAttribute('aria-label','Rename '+name);
+ save.disabled=true;
+ input.oninput=()=>{save.disabled=!input.value.trim()||input.value.trim()===name;};
+ form.onsubmit=e=>{
+   e.preventDefault();
+   if(!save.matches(':disabled'))void rename(input.value);
+ };
+ const deleteButton=document.createElement('button');
+ deleteButton.type='button';
+ deleteButton.className='action';
+ deleteButton.textContent='Delete';
+ deleteButton.setAttribute('aria-label','Delete '+name);
+ deleteButton.disabled=!remove;
+ if(remove)deleteButton.onclick=()=>remove(deleteButton);
+ form.append(input,save,deleteButton);
+ item.append(form);
+ return item;
 }
 function confirmLabelDelete(label,trigger){
  const confirmation=$('confirmLabelDelete');
@@ -781,6 +824,97 @@ $('applyLabels').onsubmit=async e=>{
 labelsDialog.addEventListener('click',e=>{if(e.target===labelsDialog&&!labelsBusy)labelsDialog.close();});
 labelsDialog.addEventListener('cancel',e=>{if(labelsBusy)e.preventDefault();});
 labelsDialog.querySelector('form').addEventListener('submit',e=>{if(labelsBusy)e.preventDefault();});
+const managerControls=$('collectionManagerControls');
+const managerClose=collectionsDialog.querySelector('.close');
+const managerStatus=$('collectionManagerStatus');
+const managerName=$('managedCollectionName');
+async function runCollectionManager(action){
+ if(managerControls.disabled)return;
+ managerControls.disabled=managerClose.disabled=true;
+ collectionsDialog.setAttribute('aria-busy','true');
+ managerStatus.textContent='';
+ try{await action();return true;}
+ catch(error){managerStatus.textContent=error.message;}
+ finally{
+   managerControls.disabled=managerClose.disabled=false;
+   collectionsDialog.removeAttribute('aria-busy');
+ }
+}
+async function refreshManagedCollections(){
+ const previousView=viewCol,previousActive=active;
+ const focus=displayedPhoto()?.id;
+ const labelFilterCleared=await refresh();
+ renderCollectionManager();
+ if(collections&&previousView!==viewCol)await reset();
+ else if(labelFilterCleared)await reset(focus);
+ else if(previousActive!==active)await reloadCurrent(focus);
+ else if(displayedPhoto())setStar(displayedPhoto());
+}
+function renderCollectionManager(){
+ const last=state.collections.length===1;
+ $('collectionList').replaceChildren(...state.collections.map(collection=>{
+   const inputId='collectionName-'+collection.id;
+   return catalogRow(collection,{
+     inputId,
+     rename:async name=>{
+       if(await runCollectionManager(async()=>{
+         const updated=await send('PATCH','collections/'+collection.id,{name});
+         await refreshManagedCollections();
+         managerStatus.textContent='Renamed collection to “'+updated.name+'”.';
+       }))$(inputId)?.focus();
+     },
+     remove:last?null:trigger=>confirmCollectionDelete(collection,trigger)
+   });
+ }));
+ $('lastCollectionHint').hidden=!last;
+}
+function showCollectionDelete(show){
+ $('confirmCollectionDelete').hidden=!show;
+ $('collectionManagerList').hidden=show;
+}
+function confirmCollectionDelete({id,name},trigger){
+ showCollectionDelete(true);
+ managerStatus.textContent='';
+ $('collectionDeleteMessage').textContent='Delete “'+name+'”? Its photos will stay in your library.';
+ $('cancelCollectionDelete').onclick=()=>{
+   showCollectionDelete(false);
+   managerStatus.textContent='';
+   trigger.focus();
+ };
+ $('confirmCollectionDelete').onsubmit=async e=>{
+   e.preventDefault();
+   if(await runCollectionManager(async()=>{
+     await send('DELETE','collections/'+id);
+     showCollectionDelete(false);
+     await refreshManagedCollections();
+     managerStatus.textContent='Deleted “'+name+'”.';
+   }))managerName.focus();
+ };
+ $('cancelCollectionDelete').focus();
+}
+$('manageCollections').onclick=async()=>{
+ showCollectionDelete(false);
+ managerName.value='';
+ $('collectionList').replaceChildren();
+ $('lastCollectionHint').hidden=true;
+ collectionsDialog.showModal();
+ await runCollectionManager(refreshManagedCollections);
+ managerName.focus();
+};
+$('createManagedCollection').onsubmit=async e=>{
+ e.preventDefault();
+ if(await runCollectionManager(async()=>{
+   const name=managerName.value.trim();
+   await post('collections',{name});
+   managerName.value='';
+   await refreshManagedCollections();
+   managerStatus.textContent='Created “'+name+'”.';
+ }))managerName.focus();
+};
+collectionsDialog.addEventListener('cancel',e=>{if(managerControls.disabled)e.preventDefault();});
+collectionsDialog.addEventListener('click',e=>{
+ if(e.target===collectionsDialog&&!managerControls.disabled)collectionsDialog.close();
+});
 const assignCollections=$('assignCollections');
 const collectionControls=assignCollections.querySelector('fieldset');
 const closeCollectionAssignment=addToCollectionsDialog.querySelector('.close');
@@ -996,7 +1130,7 @@ $('fit').onclick=()=>setFraming(!$('canvas').classList.contains('contain'));
 async function full(){if(document.fullscreenElement)await document.exitFullscreen();else await $('canvas').requestFullscreen();}
 $('expand').onclick=safe(full);
 document.addEventListener('keydown',safe(async e=>{
- if(settingsOpen||dialog.open||binDialog.open||labelsDialog.open||addToCollectionsDialog.open||$('aboutDialog').open||e.target.isContentEditable||['INPUT','SELECT','TEXTAREA'].includes(e.target.tagName)||e.ctrlKey||e.altKey||e.metaKey||mode==='grid'||!total)return;
+ if(settingsOpen||dialog.open||binDialog.open||labelsDialog.open||collectionsDialog.open||addToCollectionsDialog.open||$('aboutDialog').open||e.target.isContentEditable||['INPUT','SELECT','TEXTAREA'].includes(e.target.tagName)||e.ctrlKey||e.altKey||e.metaKey||mode==='grid'||!total)return;
  const k=e.key.toLowerCase();
  if(['arrowleft','arrowright','s','f','delete'].includes(k))e.preventDefault();
  if(k==='delete'&&!e.repeat&&!e.shiftKey)await moveToBin();
@@ -1095,11 +1229,16 @@ setInterval(safe(async()=>{
        return;
      }
    }
+   const previousView=viewCol,previousActive=active;
    const labelFilterCleared=await refresh();
    const firstMatches=params.query&&!total&&snapshot!==null&&state.search.snapshot>snapshot;
    const catalogChanged=old!==state.count&&(!params.query||params.searchBy!=='description');
-   if(labelFilterCleared){
+   if(collections&&previousView!==viewCol){
+     await reset();
+   }else if(labelFilterCleared){
      await reset(items.get(pos)?.id);
+   }else if(previousActive!==active){
+     await reloadCurrent(items.get(pos)?.id);
    }else if(!movingToBin&&!binBusy&&(catalogChanged||oldBinCount!==state.binCount||firstMatches)){
      snapshot=null;
      if(await load(0,items.get(pos)?.id))render();

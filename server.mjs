@@ -31,7 +31,11 @@ CREATE TABLE IF NOT EXISTS photo_labels(media INTEGER REFERENCES media(id) ON DE
 CREATE INDEX IF NOT EXISTS photos_by_label ON photo_labels(label,media);
 CREATE TABLE IF NOT EXISTS library_info(key TEXT PRIMARY KEY,value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS inbox_issues(id INTEGER PRIMARY KEY,file TEXT NOT NULL,message TEXT NOT NULL);
-INSERT OR IGNORE INTO collections(id,name) VALUES(1,'My selects');`);
+INSERT INTO collections(id,name) SELECT 1,'My selects' WHERE NOT EXISTS (SELECT 1 FROM collections);
+INSERT OR IGNORE INTO library_info SELECT 'last_collection_id',max(id) FROM collections;
+CREATE TRIGGER IF NOT EXISTS preserve_collection_sequence AFTER INSERT ON collections BEGIN
+  UPDATE library_info SET value=max(CAST(value AS INTEGER),new.id) WHERE key='last_collection_id';
+END;`);
 const all=(sql,...args)=>db.prepare(sql).all(...args);
 const get=(sql,...args)=>db.prepare(sql).get(...args);
 const run=(sql,...args)=>db.prepare(sql).run(...args);
@@ -351,7 +355,47 @@ const selectedPhotos=ids=>all(`SELECT id FROM media WHERE ${activePhoto}
   AND id IN (SELECT value FROM json_each(?))`,ids).map(row=>row.id);
 const collectionNameError='Enter a name with 1–80 characters.';
 const duplicateCollectionError='That collection already exists.';
-const insertCollection=name=>get('INSERT OR IGNORE INTO collections(name) VALUES(?) RETURNING id',name);
+const insertCollection=name=>get(`INSERT OR IGNORE INTO collections(id,name)
+  SELECT CAST(value AS INTEGER)+1,? FROM library_info WHERE key='last_collection_id' RETURNING id`,name);
+async function editCollection(req,res,id){
+  const input=(await body(req))?.name;
+  const name=typeof input==='string'?input.trim():'';
+  if(!name||name.length>80)return json(res,{error:collectionNameError},400);
+  if(id!==undefined&&!get('SELECT id FROM collections WHERE id=?',id))return json(res,{error:'Collection unavailable.'},404);
+  const collection=id===undefined?insertCollection(name):
+    get('UPDATE OR IGNORE collections SET name=? WHERE id=? RETURNING id,name',name,id);
+  return collection?json(res,collection):json(res,{error:duplicateCollectionError},409);
+}
+function deleteCollection(res,id){
+  db.exec('BEGIN IMMEDIATE');
+  try{
+    if(!get('SELECT id FROM collections WHERE id=?',id)){
+      db.exec('ROLLBACK');
+      return json(res,{error:'Collection unavailable.'},404);
+    }
+    if(!get('SELECT id FROM collections WHERE id<>? LIMIT 1',id)){
+      db.exec('ROLLBACK');
+      return json(res,{error:'Create another collection before deleting the last one.'},409);
+    }
+    run('DELETE FROM stars WHERE collection=?',id);
+    run('DELETE FROM collections WHERE id=?',id);
+    db.exec('COMMIT');
+  }catch(error){db.exec('ROLLBACK');throw error;}
+  search.invalidate();
+  return json(res,{ok:true});
+}
+async function removePhotosFromCollection(req,res){
+  const {photoIds,collectionId}=(await body(req,1024*1024))??{};
+  if(!validIds(photoIds)||!photoIds.length||!Number.isSafeInteger(collectionId)||collectionId<=0){
+    return json(res,{error:'Invalid photo or collection selection.'},400);
+  }
+  if(!get('SELECT id FROM collections WHERE id=?',collectionId))return json(res,{error:'Collection unavailable.'},404);
+  const {changes:removed}=run(`DELETE FROM stars WHERE collection=? AND media IN (
+    SELECT id FROM media WHERE ${activePhoto} AND id IN (SELECT value FROM json_each(?))
+  )`,collectionId,JSON.stringify(photoIds));
+  if(removed)search.invalidate();
+  return json(res,{removed});
+}
 async function addPhotoCollections(req,res){
   const {photoIds,collectionIds=[],newName=''}=(await body(req,1024*1024))??{};
   if(!validIds(photoIds)||!photoIds.length||!validIds(collectionIds)){
@@ -692,13 +736,15 @@ async function serve(req,res){
       FROM media m WHERE ${where} ORDER BY date ${direction},id ${direction} LIMIT ? OFFSET ?`,q.get('active')||1,...args,limit,offset);
     return json(res,{total,offset,focus,rows:photoRows(rows)});
   }
-  if(p==='/api/collections' && req.method==='POST'){
-    const name=String((await body(req)).name||'').trim();
-    if(!name||name.length>80)return json(res,{error:collectionNameError},400);
-    const collection=insertCollection(name);
-    return collection?json(res,collection):json(res,{error:duplicateCollectionError},409);
+  if(p==='/api/collections'&&req.method==='POST')return editCollection(req,res);
+  const collectionRoute=/^\/api\/collections\/([1-9]\d*)$/.exec(p);
+  if(collectionRoute){
+    const id=Number(collectionRoute[1]);
+    if(req.method==='PATCH')return editCollection(req,res,id);
+    if(req.method==='DELETE')return deleteCollection(res,id);
   }
   if(p==='/api/photo-collections'&&req.method==='POST')return addPhotoCollections(req,res);
+  if(p==='/api/photo-collections/remove'&&req.method==='POST')return removePhotosFromCollection(req,res);
   if(p==='/api/star' && req.method==='POST'){
     const {collection,id,starred}=await body(req);
     if(!get('SELECT id FROM collections WHERE id=?',collection)||!get('SELECT id FROM media WHERE id=? AND '+activePhoto,id))return json(res,{error:'Photo or collection unavailable'},404);

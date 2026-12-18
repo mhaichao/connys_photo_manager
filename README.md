@@ -87,6 +87,8 @@ Browsing previews are prepared in the background for existing photos at startup 
 
 Use **+** beside the active collection to create a collection. Use the camera, year, and month filters to narrow the library. Choose a label from **All labels** to show only photos with that label. Open **Collections** to review a collection and use **Export originals** to download the full-resolution originals in a single ZIP with no subfolders. Photos with duplicate filenames receive a numeric suffix. ZIP creation temporarily uses disk space in the library cache.
 
+Open **Collections → Manage collections** to create, rename, or delete collections. Keep at least one collection for starring photos. Deleting a collection leaves its photos in the library. To remove photos from the collection you’re viewing, use **Remove from collection** in Loupe or after selecting photos in Grid.
+
 In **Grid**, click photos to select or deselect them, Shift-click to select a range on the current page, and double-click to open **Loupe**. With a tile focused, use **Space** to select it or **Enter** to open it. Selections carry across grid pages. Choose **Edit labels** to add or remove labels on the selected photos, or use the same button in Loupe for the current photo.
 
 Use **Manage labels** to create, rename, or delete catalog labels. To find labeled photos, choose **Label** in the search menu and enter all or part of a label name. Label search ignores capitalization and respects your current filters and collection.

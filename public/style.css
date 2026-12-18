@@ -182,24 +182,27 @@ main{max-width:2040px}
 .tile .labelChips{width:100%;flex-wrap:nowrap;padding:0 10px 8px}
 .tile .labelChip + .labelChip{flex-shrink:0}
 .photoLabels{display:grid;gap:8px;padding:12px 19px;border-top:1px solid var(--line)}
-#labelsDialog{width:510px;max-width:min(510px,95vw)}
+#labelsDialog,#collectionsDialog{width:510px;max-width:min(510px,95vw)}
+#collectionBar{flex-wrap:wrap;gap:10px}
+#viewCollection{max-width:min(65vw,450px);text-overflow:ellipsis}
 #labelControls,.assignmentControls{min-width:0;margin:0;padding:0;border:0}
 #importLabels{margin-top:16px;padding:12px 0;border-top:1px solid var(--line);font-size:13px}
 #importLabels summary{cursor:pointer}
 #labelCsvHelp code{display:inline;padding:0;background:none}
 #labelImportStatus:empty{margin:0}
 #unmatchedLabelFiles pre{max-height:20vh;overflow:auto;white-space:pre-wrap;overflow-wrap:anywhere}
-#createLabel > div,#labelList form{display:flex;align-items:center;gap:6px}
-#createLabel .action,#labelList .action{flex-shrink:0;white-space:nowrap}
-#labelList,.assignmentChoices{list-style:none;margin:14px 0 0;padding:0;max-height:40vh;overflow:auto}
-#labelList li{padding:7px 0;border-top:1px solid var(--line);color:var(--muted);font-size:13px}
+.catalogCreate > div,.catalogList form{display:flex;align-items:center;gap:6px}
+.catalogCreate input,.catalogList input{min-width:0}
+.catalogCreate .action,.catalogList .action{flex-shrink:0;white-space:nowrap}
+.catalogList,.assignmentChoices{list-style:none;margin:14px 0 0;padding:0;max-height:40vh;overflow:auto}
+.catalogList li{padding:7px 4px;border-top:1px solid var(--line);color:var(--muted);font-size:13px}
 .assignmentChoices label{display:flex;align-items:center;gap:10px;margin:0;padding:9px 5px;border-top:1px solid var(--line);cursor:pointer;color:inherit}
 .assignmentChoices input{flex:none;width:16px;height:16px;margin:0;accent-color:var(--lime)}
 .assignmentChoices span{overflow-wrap:anywhere}
-#labelStatus,#collectionAssignmentStatus{margin:10px 0 0}
-#labelStatus:empty,#collectionAssignmentStatus:empty{margin:0}
+#labelStatus,#collectionAssignmentStatus,#collectionManagerStatus{margin:10px 0 0}
+#labelStatus:empty,#collectionAssignmentStatus:empty,#collectionManagerStatus:empty{margin:0}
 @media(max-width:650px){
  .photoLabels{grid-column:1/-1;grid-row:2;padding:9px 12px}
  #editPhotoLabels{justify-self:start}
- #labelList .action{padding-inline:8px}
+ .catalogList .action{padding-inline:8px}
 }

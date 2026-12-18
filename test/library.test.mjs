@@ -335,6 +335,46 @@ test('a split library keeps its catalog and survives failed and interrupted impo
     assert.deepEqual(next.rows.map(row=>row.name),['grid-page-fixture-2001.jpg']);
     assert.equal((await gridPage(2001)).rows.length,200);
   });
+
+  await t.test('collections can be renamed or deleted and photos can be removed independently',async()=>{
+    const {collections,count}=await api('state');
+    const destination=collections.find(({name})=>name==='Family picks').id;
+    const other=collections.find(({name})=>name==='Vacation picks').id;
+    const keepPhoto=photoIds[0];
+    const binPhoto=(await api('photos?searchBy=filename&query=interrupted')).rows[0].id;
+    const collectionRows=id=>api('photos?collection='+id);
+    const rename=(id,name)=>request('collections/'+id,{method:'PATCH',body:JSON.stringify({name})});
+    const remove=id=>request('collections/'+id,{method:'DELETE'});
+    assert.equal((await rename(destination,'   ')).status,400);
+    assert.equal((await rename(destination,' vacation picks ')).status,409);
+    assert.equal((await rename(9999,'Unavailable')).status,404);
+    assert.deepEqual(await (await rename(destination,'  Family favorites  ')).json(),{id:destination,name:'Family favorites'});
+    assert.deepEqual((await collectionRows(destination)).rows.map(row=>row.id),[keepPhoto]);
+
+    const batch={photoIds:[keepPhoto,keepPhoto],collectionId:destination};
+    assert.deepEqual(await api('photo-collections/remove',batch),{removed:1});
+    assert.deepEqual(await api('photo-collections/remove',batch),{removed:0});
+    assert.equal((await collectionRows(destination)).total,0);
+    assert.deepEqual((await collectionRows(other)).rows.map(row=>row.id),[keepPhoto]);
+
+    await api('photo-collections',{photoIds:[keepPhoto,binPhoto],collectionIds:[destination]});
+    await api('bin/move',{id:binPhoto});
+    assert.equal((await remove(destination)).status,200);
+    assert.equal((await remove(destination)).status,404);
+    await api('bin/restore',{id:binPhoto});
+    assert.equal((await api('state')).count,count);
+    assert.equal((await collectionRows(destination)).total,0);
+    assert.equal((await remove(1)).status,200);
+    assert.equal((await remove(other)).status,409);
+
+    await stop();
+    assert.deepEqual((await start()).collections,[{id:other,name:'Vacation picks',count:1}]);
+    const {id:newId}=await api('collections',{name:'New picks'});
+    assert(newId>other);
+    assert.equal((await remove(newId)).status,200);
+    const {id:laterId}=await api('collections',{name:'Later picks'});
+    assert(laterId>newId);
+  });
 });
 
 test('the ranking worker honors filters, snapshots and compatible vectors',async t=>{
